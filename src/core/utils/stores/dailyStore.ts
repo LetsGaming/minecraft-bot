@@ -98,7 +98,29 @@ export async function updateClaimedStore<T>(
   fn: (store: ClaimedDailyStore) => T,
 ): Promise<T> {
   await loadClaimedStore(); // runs the one-time v1 → v2 migration first
-  return claimedDoc.update(fn);
+  const result = claimedDoc.update(fn);
+  for (const listener of changeListeners) {
+    try {
+      listener();
+    } catch (err) {
+      log.warn("daily", `A claim store listener failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return result;
+}
+
+const changeListeners = new Set<() => void>();
+
+/**
+ * Calls `listener` after every committed change to the claim store, in this
+ * process. The reminder scheduler uses it to re-arm its timer. Returns the
+ * function that removes the listener.
+ */
+export function onClaimedStoreChange(listener: () => void): () => void {
+  changeListeners.add(listener);
+  return () => {
+    changeListeners.delete(listener);
+  };
 }
 
 // ── Offline-claim delivery queue ──────────────────────────────────────────

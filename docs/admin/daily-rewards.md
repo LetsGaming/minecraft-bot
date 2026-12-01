@@ -214,4 +214,17 @@ Claim state is stored in the database (`kv_store["claimedDaily"]` in `data/bot.d
 
 ## Claim reminders
 
-Users can opt in to a DM reminder with `/daily-reminder enabled:true` — per server, like the claims themselves (`/daily-reminder enabled:true server:creative` on multi-server setups). The bot checks every 5 minutes for opted-in users whose 24-hour cooldown has expired and sends one DM per claim cycle (claiming again re-arms the reminder); when several servers have claim data, the DM names the server it is about. Users with closed DMs are skipped silently until their next claim. The opt-in flag and reminder bookkeeping live in the same store.
+Users can opt in to a DM reminder with `/daily-reminder enabled:true`, per server like the claims themselves (`/daily-reminder enabled:true server:creative` on multi-server setups). The DM goes out at the exact moment the 24-hour cooldown ends (one timer, re-armed on every change to the claim store), and a check every 5 minutes is the backstop for anything the timer missed, such as a restart. One DM per claim cycle (claiming again re-arms the reminder); when several servers have claim data, the DM names the server it is about. The cycle is marked as reminded only after the DM was sent. A DM that fails for a passing reason (network, rate limit) is logged as a warning and tried again on the next check, for up to 6 hours. A DM that Discord refuses for good (the player's DMs are closed) is logged, marked on the record (`dmBlockedAt`) and not retried that cycle. The player is told in the next `/daily`, `/streak` and `/daily-reminder` reply, and turning reminders on sends a test DM at once. `/daily-admin show` lists reminders on or off, the last DM and closed DMs. The opt-in flag and reminder bookkeeping live in the same store.
+
+## Restoring a lost streak
+
+A streak breaks when more than 48 hours pass between claims, and the next claim starts again at 1. If that was not the player's fault (a missed DM, a bot outage), an admin can put it back:
+
+| Command | What it does |
+|---|---|
+| `/daily-admin show user:@x` | Shows the record per server. When the claim history shows a lost streak it says so ("the last claim broke a 46-day streak"). |
+| `/daily-admin restore user:@x` | Restores the streak the claim history shows was lost, counting the claim that broke it as a day (46 lost, restored to 47). The longest streak, the bonus cycle position and the claim history follow. |
+| `/daily-admin restore user:@x streak:<n>` | Sets exactly that streak. Use it when the history shows no break (for example after a second claim, or an earlier edit). |
+| `/daily-admin restore ... server:<id>` | The server to act on (the guild default otherwise), with the same tenant check as `reset`. |
+
+If the streak had already run out and the player has not claimed since, `restore` keeps the stored streak and makes their next `/daily` ready right now, so it continues the streak. No bonus items are granted for the days that were missed. Every restore is written to the admin audit log with the before and after values.

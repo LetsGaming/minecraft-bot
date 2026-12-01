@@ -101,6 +101,8 @@ export function buildCooldownEmbed(opts: {
   lastClaim: number;
   now: number;
   currentStreak: number;
+  /** A closing line, e.g. a problem with the player's reminders. */
+  note?: string;
 }): EmbedBuilder {
   const readyAt = opts.lastClaim + DAILY_COOLDOWN_MS;
   const deadline = opts.lastClaim + STREAK_GRACE_MS;
@@ -113,6 +115,7 @@ export function buildCooldownEmbed(opts: {
       `⚠️ ${t("daily.streakDeadline", { time: dateTimeStamp(deadline), streak: opts.currentStreak })}`,
     );
   }
+  if (opts.note) lines.push(opts.note);
   return createEmbed({
     title: `⏳ ${t("daily.cooldownTitle")}`,
     description: lines.join("\n"),
@@ -127,6 +130,8 @@ export function buildQueuedEmbed(opts: {
   queued: number;
   max: number;
   currentStreak: number;
+  /** The streak this claim ended; above 1 the reply says so instead of promising the streak is safe. */
+  lostStreak?: number;
   claimedAt: number;
   rewards: readonly DailyRewardItem[];
   /** The main draw, when it is among the queued items. */
@@ -135,20 +140,28 @@ export function buildQueuedEmbed(opts: {
   lucky?: DailyRewardItem | null;
   /** Replaces the "you are offline" line, e.g. for items a give could not deliver. */
   notice?: string;
+  /** A closing line, e.g. a problem with the player's reminders. */
+  note?: string;
 }): EmbedBuilder {
   const same = (a: DailyRewardItem, b: DailyRewardItem | null | undefined): boolean =>
     b != null && (a === b || (a.item === b.item && a.amount === b.amount));
   const main = opts.main ?? null;
   const rest = opts.rewards.filter((item) => !same(item, main) && !same(item, opts.lucky));
 
+  const lost = (opts.lostStreak ?? 0) > 1;
   const sections: string[] = [
-    `${opts.notice ?? t("daily.queued", { server: opts.server })}\n${subtext(t("daily.queueSize", { count: opts.queued, max: opts.max }))}`,
+    `${opts.notice ?? t(lost ? "daily.queuedLost" : "daily.queued", { server: opts.server })}\n${subtext(t("daily.queueSize", { count: opts.queued, max: opts.max }))}`,
   ];
   if (main) sections.push(heroBlock(main).join("\n"));
   if (opts.lucky) sections.push(luckyLine(opts.lucky));
   if (rest.length > 0) {
     sections.push(main ? milestoneBlock(t("daily.bonusHeadingPlain"), rest) : itemBullets(rest));
   }
+  const notes = [
+    ...(lost ? [`💔 ${t("daily.streakLost", { previous: opts.lostStreak ?? 0 })}`] : []),
+    ...(opts.note ? [opts.note] : []),
+  ];
+  if (notes.length > 0) sections.push(notes.join("\n"));
 
   return createPlayerEmbed(opts.player, {
     title: `📦 ${t("daily.queuedTitle")}`,

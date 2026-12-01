@@ -50,7 +50,7 @@ See [linking.md](linking.md) for the walkthrough and what linking unlocks.
 | Command | Description |
 |---|---|
 | `/daily` | Claim your daily item reward. Needs a linked account. If you are offline, or part of the reward cannot be handed over, it is queued for your next join. The reward is shown to the whole channel; cooldown notices and errors are only visible to you. |
-| `/daily-reminder` | Opt in/out of a DM when your next daily reward is ready (`enabled: true/false`). |
+| `/daily-reminder` | Opt in/out of a DM when your next daily reward is ready (`enabled: true/false`). Turning it on sends a test DM and tells you if your DMs are closed. |
 | `/streak` | Your current streak, longest streak, and the next bonus milestone. |
 | `/daily-history` | Your recent claims on a server: date, streak day, the main reward, and the lucky bonus and milestone items under it (last 30 are stored). |
 

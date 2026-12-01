@@ -7,6 +7,7 @@ import {
   rewardPoolForServer,
 } from "@mcbot/core/utils/stores/dailyStore.js";
 import { resolveServer } from "../../../utils/guild/guildRouter.js";
+import { reminderNotice } from "./reminderNotice.js";
 import { createPlayerEmbed } from "../../../utils/embeds/embedUtils.js";
 import { milestoneTrack, progressBar } from "../../../utils/embeds/gameDisplay.js";
 import { itemBullets } from "../../../utils/embeds/itemBlocks.js";
@@ -46,8 +47,10 @@ export const execute = withErrorHandling(
     const nextBonus = nextMilestone(bonusStreak, pool.streakBonuses);
     const days = milestoneDays(pool.streakBonuses);
 
+    const notice = await reminderNotice(server.id, interaction.user.id);
     const embed = createPlayerEmbed(await getLinkedAccount(interaction.user.id) ?? interaction.user.username, {
       title: t("streak.title", { server: server.id }),
+      ...(notice ? { description: notice } : {}),
       category: EmbedCategory.Reward,
     }).addFields(
       { name: `🔥 ${t("streak.current")}`, value: t("streak.days", { count: currentStreak }), inline: true },

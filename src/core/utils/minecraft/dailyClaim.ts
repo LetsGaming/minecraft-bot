@@ -119,6 +119,8 @@ export type ClaimOutcome =
       queued: number;
       max: number;
       currentStreak: number;
+      /** The streak this claim ended, when it started a new one (0 otherwise). */
+      lostStreak: number;
       claimedAt: number;
       /** The items waiting: the whole roll offline, only the failed ones online. */
       rewards: DailyRewardItem[];
@@ -233,6 +235,7 @@ export async function claimDaily(
       queued,
       max: MAX_PENDING_PER_PLAYER,
       currentStreak: roll.currentStreak,
+      lostStreak: roll.lostStreak,
       claimedAt: now,
       rewards: roll.items,
       main: roll.granted.main,
@@ -280,6 +283,7 @@ export async function claimDaily(
       queued: queued ?? 0,
       max: MAX_PENDING_PER_PLAYER,
       currentStreak: roll.currentStreak,
+      lostStreak: roll.lostStreak,
       claimedAt: now,
       rewards: undelivered,
       main: undelivered.includes(roll.granted.main) ? roll.granted.main : null,

@@ -54,6 +54,7 @@ const BASE_POOL = vi.hoisted(() => ({
 const claims = vi.hoisted(() => ({
   lastClaim: 0,
   bonusChance: 0,
+  dmBlockedAt: 0,
   pool: null as { default: PoolEntry[]; streakBonuses: Record<string, PoolEntry[]> } | null,
 }));
 vi.mock("../../../src/core/utils/stores/dailyStore.js", async (importOriginal) => ({
@@ -72,6 +73,7 @@ vi.mock("../../../src/core/utils/stores/dailyStore.js", async (importOriginal) =
       bonusStreak: 5,
       longestStreak: 5,
       rewards: [],
+      ...(claims.dmBlockedAt ? { remind: true, dmBlockedAt: claims.dmBlockedAt } : {}),
     },
   })),
   saveClaimedStore: vi.fn().mockResolvedValue(undefined),
@@ -159,9 +161,25 @@ describe("Discord snapshots: /daily", () => {
           streakBonuses: BASE_POOL.streakBonuses,
         };
       },
+      "claimed, offline after the streak ran out": () => {
+        vi.mocked(getLinkedAccount).mockResolvedValue("ikarus_77");
+        vi.mocked(getOnlinePlayers).mockResolvedValue([]);
+        claims.lastClaim = NOW - 80 * HOUR;
+      },
+      "claimed, offline with reminders that cannot be delivered": () => {
+        vi.mocked(getLinkedAccount).mockResolvedValue("ikarus_77");
+        vi.mocked(getOnlinePlayers).mockResolvedValue([]);
+        claims.lastClaim = NOW - 25 * HOUR;
+        claims.dmBlockedAt = NOW - HOUR;
+      },
       cooldown: () => {
         vi.mocked(getLinkedAccount).mockResolvedValue("ikarus_77");
         claims.lastClaim = NOW - 9 * HOUR;
+      },
+      "cooldown, reminders cannot be delivered": () => {
+        vi.mocked(getLinkedAccount).mockResolvedValue("ikarus_77");
+        claims.lastClaim = NOW - 9 * HOUR;
+        claims.dmBlockedAt = NOW - HOUR;
       },
       "not linked": () => {
         vi.mocked(getLinkedAccount).mockResolvedValue(null);
@@ -173,6 +191,7 @@ describe("Discord snapshots: /daily", () => {
       for (const language of LANGUAGES) {
         claims.pool = null;
         claims.bonusChance = 0;
+        claims.dmBlockedAt = 0;
         arrange();
         perLanguage[language] = await run(language);
         random?.mockRestore();

@@ -22,9 +22,15 @@ The reply is public: everyone in the channel sees your reward, your streak and w
 Claiming on consecutive days builds a streak. The rules:
 
 - You have up to 48 hours between claims to keep the streak alive.
-- Miss that window and the streak restarts at 1 with your next claim.
+- Miss that window and the streak restarts at 1 with your next claim. The reply to that claim says so ("Streak lost, was 46 days"). If it was not your fault, ask an admin.
 - At certain milestones (for example day 3, 6, 10, 14, ...) you get bonus items on top of the regular reward. The milestone schedule is set by the server admin.
 - After the highest milestone, the bonus cycle starts over, so milestone rewards repeat. Your visible streak number keeps counting up.
+
+## Reminders
+
+`/daily-reminder enabled:true` sends you one DM when your next reward is ready, at the moment the 24 hours are up. You have 24 hours after that to claim before the streak ends, so a missed DM is the most common way to lose a long streak.
+
+Your DMs must be open for this: server menu, Privacy Settings, Direct Messages. Turning reminders on sends you a test DM right away and tells you if it could not arrive. If a reminder cannot be delivered later, the next `/daily` or `/streak` reply says so.
 
 ## Checking your streak
 

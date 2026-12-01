@@ -19,6 +19,8 @@ export interface UserClaimData {
   remind?: boolean;
   /** When the last reminder DM was sent (dedupe per claim cycle). */
   lastReminderAt?: number;
+  /** When the last reminder DM could not be delivered because the player's DMs are closed. Cleared by the next DM that arrives. */
+  dmBlockedAt?: number;
   rewards: Array<{
     date: number;
     // First entry is the random main reward; remaining entries are the

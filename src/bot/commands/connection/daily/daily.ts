@@ -9,6 +9,7 @@ import { buildClaimEmbed, buildCooldownEmbed, buildQueuedEmbed } from "./dailyEm
 import { replyPrivate, withErrorHandling } from "../../middleware.js";
 import { CommandError } from "@mcbot/core/utils/error.js";
 import { resolveServer } from "../../../utils/guild/guildRouter.js";
+import { reminderNotice } from "./reminderNotice.js";
 
 const claimLock = new Set<string>();
 
@@ -50,6 +51,8 @@ async function respond(
   serverId: string,
   outcome: ClaimOutcome,
 ): Promise<void> {
+  const note = await reminderNotice(serverId, interaction.user.id);
+  const withNote = note ? { note } : {};
   switch (outcome.kind) {
     case "not-linked":
       throw new CommandError({
@@ -68,7 +71,7 @@ async function respond(
         problem: t("daily.queueFull", { max: outcome.max }),
       });
     case "cooldown":
-      await replyPrivate(interaction, buildCooldownEmbed(outcome));
+      await replyPrivate(interaction, buildCooldownEmbed({ ...outcome, ...withNote }));
       return;
     case "already-claimed":
       await replyPrivate(
@@ -77,6 +80,7 @@ async function respond(
           lastClaim: outcome.now,
           now: outcome.now,
           currentStreak: outcome.currentStreak,
+          ...withNote,
         }),
       );
       return;
@@ -85,14 +89,21 @@ async function respond(
         embeds: [
           buildQueuedEmbed({
             ...outcome,
+            ...withNote,
             server: serverId,
-            ...(outcome.partial ? { notice: t("daily.partlyQueued", { server: serverId }) } : {}),
+            ...(outcome.partial
+              ? {
+                  notice: t(outcome.lostStreak > 1 ? "daily.partlyQueuedLost" : "daily.partlyQueued", {
+                    server: serverId,
+                  }),
+                }
+              : {}),
           }),
         ],
       });
       return;
     case "claimed":
-      await interaction.editReply({ embeds: [buildClaimEmbed(outcome)] });
+      await interaction.editReply({ embeds: [buildClaimEmbed({ ...outcome, ...withNote })] });
       return;
   }
 }

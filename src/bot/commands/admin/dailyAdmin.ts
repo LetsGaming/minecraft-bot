@@ -4,6 +4,7 @@
  *
  *   /daily-admin move user:@x from:<server> to:<server> [overwrite]
  *   /daily-admin reset user:@x [server:<server>]
+ *   /daily-admin restore user:@x [streak:<n>] [server:<server>]
  *   /daily-admin show user:@x
  *   /daily-admin queue action:show|clear|retry [user:@x | player:<name>] [server:<server>]
  *
@@ -26,6 +27,12 @@ import {
   retryFailed,
 } from "@mcbot/core/utils/stores/dailyStore.js";
 import { getLinkedAccount } from "@mcbot/core/utils/stores/linkStore.js";
+import {
+  findBrokenStreak,
+  restoreStreak,
+  RestoreError,
+  type RestoreReason,
+} from "@mcbot/core/utils/minecraft/streakRestore.js";
 import { formatItemList } from "@mcbot/core/utils/minecraft/itemNames.js";
 import {
   assertMayTargetServerId,
@@ -35,6 +42,7 @@ import {
 import { auditAdminAction } from "../shared/audit.js";
 import { t } from "@mcbot/core/utils/i18n.js";
 import { formatDatetime } from "@mcbot/core/utils/time.js";
+import type { UserClaimData } from "@mcbot/core/types/index.js";
 
 export const data = new SlashCommandBuilder()
   .setName("daily-admin")
@@ -75,6 +83,27 @@ export const data = new SlashCommandBuilder()
         o
           .setName("server")
           .setDescription("Server to reset the record on")
+          .setAutocomplete(true),
+      ),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName("restore")
+      .setDescription("Put a lost streak back, from the claim history or a number you give")
+      .addUserOption((o) =>
+        o.setName("user").setDescription("The Discord user").setRequired(true),
+      )
+      .addIntegerOption((o) =>
+        o
+          .setName("streak")
+          .setDescription("Streak to set (default: the one the claim history shows was lost)")
+          .setMinValue(1)
+          .setMaxValue(9999),
+      )
+      .addStringOption((o) =>
+        o
+          .setName("server")
+          .setDescription("Server to restore the streak on")
           .setAutocomplete(true),
       ),
   )
@@ -209,6 +238,21 @@ async function runQueue(interaction: ChatInputCommandInteraction): Promise<void>
   });
 }
 
+/** The lines under a server's entry in /daily-admin show: reminders, closed DMs, and a lost streak that can be restored. */
+function showDetails(record: UserClaimData): string[] {
+  const lines: string[] = [];
+  if (record.remind !== true) lines.push(t("dailyAdmin.showRemindOff"));
+  else if (record.lastReminderAt) {
+    lines.push(t("dailyAdmin.showRemindOn", { when: formatDatetime(record.lastReminderAt) }));
+  } else lines.push(t("dailyAdmin.showRemindNever"));
+  if (record.dmBlockedAt) {
+    lines.push(t("dailyAdmin.showDmBlocked", { when: formatDatetime(record.dmBlockedAt) }));
+  }
+  const broken = findBrokenStreak(record);
+  if (broken) lines.push(t("dailyAdmin.showBroken", { previous: broken.previous }));
+  return lines;
+}
+
 export const execute = withErrorHandling(
   requireServerAdmin(async (interaction) => {
     const sub = interaction.options.getSubcommand();
@@ -291,6 +335,59 @@ export const execute = withErrorHandling(
       return;
     }
 
+    if (sub === "restore") {
+      const server = resolveServer(interaction).id;
+      const streak = interaction.options.getInteger("streak");
+      let result;
+      try {
+        result = await restoreStreak({
+          serverId: server,
+          userId: user.id,
+          ...(streak !== null ? { streak } : {}),
+        });
+      } catch (err) {
+        if (err instanceof RestoreError) {
+          throw new Error(
+            err.code === "no-record"
+              ? t("dailyAdmin.noRecord", { user: user.tag, server })
+              : t("dailyAdmin.restoreNone", { user: user.tag, server }),
+          );
+        }
+        throw err;
+      }
+
+      await auditAdminAction(interaction, {
+        action: "daily-restore",
+        server,
+        detail:
+          `${user.tag} (${user.id}): streak ${result.before.streak} → ${result.after.streak}, ` +
+          `longest ${result.before.longest} → ${result.after.longest} (${result.reason})`,
+      });
+
+      const reasonLine: Record<RestoreReason, string> = {
+        broken: t("dailyAdmin.restoredBroken", { previous: result.lostStreak ?? 0 }),
+        expired: t("dailyAdmin.restoredExpired"),
+        explicit: t("dailyAdmin.restoredExplicit"),
+      };
+      const lines = [
+        t("dailyAdmin.restored", {
+          user: user.tag,
+          server,
+          before: result.before.streak,
+          after: result.after.streak,
+          longest: result.after.longest,
+        }),
+        reasonLine[result.reason],
+        ...(result.claimReady ? [t("dailyAdmin.restoredReady")] : []),
+      ];
+      await interaction.editReply({
+        embeds: [
+          createSuccessEmbed(lines.join("\n"), { title: t("dailyAdmin.restoredTitle") }),
+        ],
+      });
+      return;
+    }
+
     // show
     const store = await loadClaimedStore();
     const lines: string[] = [];
@@ -308,6 +405,7 @@ export const execute = withErrorHandling(
           longest: record.longestStreak,
           last: formatDatetime(record.lastClaim),
         }),
+        ...showDetails(record),
       );
     }
 

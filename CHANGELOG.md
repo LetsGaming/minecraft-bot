@@ -6,6 +6,23 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`/daily-admin restore` puts a lost streak back.** It reads the player's claim history, finds the streak that was lost (46 days, then a claim 76 hours later that started at 1) and restores it, counting the claim that broke it as a day (47). The longest streak, the bonus cycle position and the claim history follow. `streak:<n>` sets an exact number, and a streak that had run out with no claim since keeps its value and makes the next `/daily` ready. Admin only, tenant checked like `reset`, written to the admin audit log with before and after values (`streakRestore.ts`, `dailyAdmin.ts`).
+- **`/daily-admin show` shows reminders and lost streaks.** Per server: reminders on or off, when the last DM was sent, closed DMs, and a hint when the last claim broke a streak that `restore` can bring back (`dailyAdmin.ts`).
+- **Turning on `/daily-reminder` sends a test DM.** A player with closed DMs learns it at once and not from a lost streak (`reminder.ts`).
+
+### Changed
+
+- **The reminder goes out at the exact 24-hour mark.** It used to wait for the next 5-minute check, so it was up to 5 minutes late. One timer is armed for the next cooldown that ends and re-armed on every change to the claim store; the 5-minute check stays as the backstop and runs 10 seconds after a start (`dailyReminderScheduler.ts`, `dailyStore.ts`: `onClaimedStoreChange`).
+
+### Fixed
+
+- **An offline `/daily` after a lost streak no longer says "your streak is safe".** The queued reply (and the reply when part of the reward could not be handed over) carried no lost-streak information, so a player whose 46-day streak had just reset saw "Serie 1 Tag" next to "Deine Serie bleibt erhalten". It now says "Streak lost (was 46 days)" and drops the promise (`dailyClaim.ts`, `dailyEmbeds.ts`, `daily.ts`).
+- **A failed reminder DM is no longer lost without a trace.** The job marked the cycle as reminded before sending and logged a failure at a level production never writes, so a closed-DM failure left nothing behind. It now marks after the send. A DM that fails for a passing reason is logged as a warning and retried for up to 6 hours. A DM Discord refuses for good (closed DMs) is logged, marked on the record and not retried that cycle (`dailyReminderScheduler.ts`, `dmDelivery.ts`).
+- **Players are told when reminders cannot reach them.** When reminders are on and the last DM was refused, the `/daily` claim, queued and cooldown replies and `/streak` say so and how to open DMs (`reminderNotice.ts`).
+- **`/daily-admin show` no longer breaks on a record without a claim history** (`streakRestore.ts`).
+
 ## [8.6.2] — 2026-11-21
 
 ### Fixed

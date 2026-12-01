@@ -541,6 +541,138 @@
       }
     ]
   },
+  "claimed, offline after the streak ran out": {
+    "en": [
+      {
+        "via": "deferReply",
+        "ephemeral": false
+      },
+      {
+        "via": "editReply",
+        "embeds": [
+          {
+            "color": "#b3c5c6",
+            "author": {
+              "name": "ikarus_77",
+              "icon_url": "https://mc-heads.net/avatar/ikarus_77/64?v=20736"
+            },
+            "title": "📦 Reward queued",
+            "description": "You are offline on **smp** right now, so the reward is queued and delivered the next time you join.\n-# Offline claims waiting: 1 of 3\n\n## 3 × Diamond\n-# ⚪ COMMON · 1/5  ◆◇◇◇◇\n\n💔 Streak lost (was 5 days). A new one starts today.",
+            "fields": [
+              {
+                "name": "🔥 Streak",
+                "value": "1 day",
+                "inline": true
+              },
+              {
+                "name": "⏰ Next reward",
+                "value": "<t:1791729360:R>",
+                "inline": true
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "de": [
+      {
+        "via": "deferReply",
+        "ephemeral": false
+      },
+      {
+        "via": "editReply",
+        "embeds": [
+          {
+            "color": "#b3c5c6",
+            "author": {
+              "name": "ikarus_77",
+              "icon_url": "https://mc-heads.net/avatar/ikarus_77/64?v=20736"
+            },
+            "title": "📦 Belohnung vorgemerkt",
+            "description": "Du bist auf **smp** gerade offline. Die Belohnung ist vorgemerkt und kommt beim nächsten Betreten an.\n-# Wartende Offline-Abholungen: 1 von 3\n\n## 3 × Diamant\n-# ⚪ GEWÖHNLICH · 1/5  ◆◇◇◇◇\n\n💔 Serie verloren (war 5 Tage). Heute beginnt eine neue.",
+            "fields": [
+              {
+                "name": "🔥 Serie",
+                "value": "1 Tag",
+                "inline": true
+              },
+              {
+                "name": "⏰ Nächste Belohnung",
+                "value": "<t:1791729360:R>",
+                "inline": true
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "claimed, offline with reminders that cannot be delivered": {
+    "en": [
+      {
+        "via": "deferReply",
+        "ephemeral": false
+      },
+      {
+        "via": "editReply",
+        "embeds": [
+          {
+            "color": "#b3c5c6",
+            "author": {
+              "name": "ikarus_77",
+              "icon_url": "https://mc-heads.net/avatar/ikarus_77/64?v=20736"
+            },
+            "title": "📦 Reward queued",
+            "description": "You are offline on **smp** right now, so the reward is queued and delivered the next time you join. Your streak is safe.\n-# Offline claims waiting: 1 of 3\n\n## 3 × Diamond\n-# ⚪ COMMON · 1/5  ◆◇◇◇◇\n\n### 🎉 Streak bonus\n- 16 × Steak\n\n⚠️ I could not send your last reminder: your DMs are closed. Open them (server menu, Privacy Settings, Direct Messages) so reminders can reach you.",
+            "fields": [
+              {
+                "name": "🔥 Streak",
+                "value": "6 days",
+                "inline": true
+              },
+              {
+                "name": "⏰ Next reward",
+                "value": "<t:1791729360:R>",
+                "inline": true
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "de": [
+      {
+        "via": "deferReply",
+        "ephemeral": false
+      },
+      {
+        "via": "editReply",
+        "embeds": [
+          {
+            "color": "#b3c5c6",
+            "author": {
+              "name": "ikarus_77",
+              "icon_url": "https://mc-heads.net/avatar/ikarus_77/64?v=20736"
+            },
+            "title": "📦 Belohnung vorgemerkt",
+            "description": "Du bist auf **smp** gerade offline. Die Belohnung ist vorgemerkt und kommt beim nächsten Betreten an. Deine Serie bleibt erhalten.\n-# Wartende Offline-Abholungen: 1 von 3\n\n## 3 × Diamant\n-# ⚪ GEWÖHNLICH · 1/5  ◆◇◇◇◇\n\n### 🎉 Serienbonus\n- 16 × Steak\n\n⚠️ Ich konnte dir die letzte Erinnerung nicht schicken: Deine DMs sind geschlossen. Öffne sie (Servermenü, Privatsphäre-Einstellungen, Direktnachrichten), damit Erinnerungen dich erreichen.",
+            "fields": [
+              {
+                "name": "🔥 Serie",
+                "value": "6 Tage",
+                "inline": true
+              },
+              {
+                "name": "⏰ Nächste Belohnung",
+                "value": "<t:1791729360:R>",
+                "inline": true
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
   "cooldown": {
     "en": [
       {
@@ -578,6 +710,48 @@
             "color": "#b7a1ff",
             "title": "⏳ Noch nicht bereit",
             "description": "Die nächste Belohnung gibt es <t:1791696960:R> (um <t:1791696960:t>).\n▰▰▰▰▱▱▱▱▱▱\n⚠️ Hole die Belohnung vor <t:1791783360:f> ab, damit deine Serie von 5 Tagen bleibt."
+          }
+        ]
+      }
+    ]
+  },
+  "cooldown, reminders cannot be delivered": {
+    "en": [
+      {
+        "via": "deferReply",
+        "ephemeral": false
+      },
+      {
+        "via": "deleteReply"
+      },
+      {
+        "via": "followUp",
+        "ephemeral": true,
+        "embeds": [
+          {
+            "color": "#b7a1ff",
+            "title": "⏳ Not ready yet",
+            "description": "The next reward is ready <t:1791696960:R> (at <t:1791696960:t>).\n▰▰▰▰▱▱▱▱▱▱\n⚠️ Claim before <t:1791783360:f> to keep your streak of 5 days.\n⚠️ I could not send your last reminder: your DMs are closed. Open them (server menu, Privacy Settings, Direct Messages) so reminders can reach you."
+          }
+        ]
+      }
+    ],
+    "de": [
+      {
+        "via": "deferReply",
+        "ephemeral": false
+      },
+      {
+        "via": "deleteReply"
+      },
+      {
+        "via": "followUp",
+        "ephemeral": true,
+        "embeds": [
+          {
+            "color": "#b7a1ff",
+            "title": "⏳ Noch nicht bereit",
+            "description": "Die nächste Belohnung gibt es <t:1791696960:R> (um <t:1791696960:t>).\n▰▰▰▰▱▱▱▱▱▱\n⚠️ Hole die Belohnung vor <t:1791783360:f> ab, damit deine Serie von 5 Tagen bleibt.\n⚠️ Ich konnte dir die letzte Erinnerung nicht schicken: Deine DMs sind geschlossen. Öffne sie (Servermenü, Privatsphäre-Einstellungen, Direktnachrichten), damit Erinnerungen dich erreichen."
           }
         ]
       }

@@ -611,6 +611,74 @@ describe("deferred replies", () => {
     expect(embedOf(interaction.editReply.mock.calls[0]![0]).description).toContain("main");
   });
 
+  describe("a claim that follows a lost streak, or a closed-DM reminder", () => {
+    const DAY = 86_400_000;
+    async function withRecord(
+      opts: Parameters<typeof setup>[0],
+      record: Record<string, unknown>,
+    ) {
+      const made = await setup(opts);
+      const { kvSet } = await import("../../src/core/db/kv.js");
+      kvSet("claimedDaily", {
+        version: 2,
+        servers: {
+          main: { "user-1": { bonusStreak: 1, longestStreak: 46, rewards: [], ...record } },
+        },
+      });
+      return made;
+    }
+    const description = (interaction: { editReply: { mock: { calls: unknown[][] } } }): string =>
+      embedOf(interaction.editReply.mock.calls[0]![0]).description ?? "";
+
+    it("tells a player on an offline claim that the streak was lost, instead of calling it safe", async () => {
+      const { execute, interaction } = await withRecord(
+        { online: false },
+        { lastClaim: Date.now() - 3 * DAY, currentStreak: 46 },
+      );
+      await execute(interaction as never);
+      expect(description(interaction)).toContain("Streak lost (was 46 days)");
+      expect(description(interaction)).not.toContain("Your streak is safe");
+    });
+
+    it("still calls the streak safe when an offline claim keeps it", async () => {
+      const { execute, interaction } = await withRecord(
+        { online: false },
+        { lastClaim: Date.now() - 30 * 3_600_000, currentStreak: 5 },
+      );
+      await execute(interaction as never);
+      expect(description(interaction)).toContain("Your streak is safe");
+      expect(description(interaction)).not.toContain("Streak lost");
+    });
+
+    it("says the streak was lost when only part of an online claim could be handed over", async () => {
+      const { execute, interaction } = await withRecord(
+        { online: true, send: { kind: "unreachable", reason: "timeout", detail: "x" } },
+        { lastClaim: Date.now() - 3 * DAY, currentStreak: 46 },
+      );
+      await execute(interaction as never);
+      expect(description(interaction)).toContain("Streak lost (was 46 days)");
+      expect(description(interaction)).not.toContain("your streak is safe");
+    });
+
+    it("adds the closed-DM notice when the last reminder could not be delivered", async () => {
+      const { execute, interaction } = await withRecord(
+        { online: false },
+        { lastClaim: Date.now() - 30 * 3_600_000, currentStreak: 5, remind: true, dmBlockedAt: Date.now() - 1_000 },
+      );
+      await execute(interaction as never);
+      expect(description(interaction)).toContain("your DMs are closed");
+    });
+
+    it("leaves the notice out when reminders are off, even if a mark is left over", async () => {
+      const { execute, interaction } = await withRecord(
+        { online: false },
+        { lastClaim: Date.now() - 30 * 3_600_000, currentStreak: 5, remind: false, dmBlockedAt: Date.now() - 1_000 },
+      );
+      await execute(interaction as never);
+      expect(description(interaction)).not.toContain("your DMs are closed");
+    });
+  });
+
   it("answers a full queue with an error only the claimer sees", async () => {
     const { execute, interaction } = await setup({ online: false });
     const { kvSet } = await import("../../src/core/db/kv.js");

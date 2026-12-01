@@ -270,7 +270,7 @@ describe("processDailyReminders", () => {
     expect(saveClaimedStore).not.toHaveBeenCalled();
   });
 
-  it("advances lastReminderAt even when the DM fails (no hammering)", async () => {
+  it("gives up on a DM that keeps failing once the reminder is more than six hours late", async () => {
     const now = 10 * DAY;
     vi.mocked(loadClaimedStore).mockResolvedValue({
       version: 2,
@@ -392,6 +392,80 @@ describe("/daily-reminder command", () => {
     };
     expect(saved.servers["main"]!["u1"]!.remind).toBe(true);
     expect(saved.servers["main"]!["u1"]!.lastClaim).toBe(0);
+  });
+
+  describe("the test DM", () => {
+    function withDm(enabled: boolean, send: ReturnType<typeof vi.fn>) {
+      const editReply = vi.fn().mockResolvedValue(undefined);
+      const interaction = {
+        user: { id: "u1", tag: "User#1", displayName: "User", send },
+        commandName: "daily-reminder",
+        deferred: false,
+        replied: false,
+        deferReply: vi.fn().mockResolvedValue(undefined),
+        editReply,
+        reply: vi.fn().mockResolvedValue(undefined),
+        options: { getBoolean: vi.fn().mockReturnValue(enabled) },
+      } as never;
+      return { interaction, editReply };
+    }
+
+    const savedRecord = () =>
+      (
+        vi.mocked(saveClaimedStore).mock.calls[0]![0] as {
+          servers: Record<string, Record<string, { dmBlockedAt?: number }>>;
+        }
+      ).servers["main"]!["u1"]!;
+    const replyOf = (editReply: ReturnType<typeof vi.fn>) => String(editReply.mock.calls[0]![0]);
+
+    it("sends one when reminders are turned on, and says nothing is wrong when it arrives", async () => {
+      const send = vi.fn().mockResolvedValue(undefined);
+      const { interaction, editReply } = withDm(true, send);
+      const { execute } = await import("../../src/bot/commands/connection/daily/reminder.js");
+      await execute(interaction);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(replyOf(editReply)).not.toContain("⚠️");
+    });
+
+    it("tells the player when their DMs are closed, and remembers it", async () => {
+      const send = vi.fn().mockRejectedValue(Object.assign(new Error("Cannot send messages to this user"), { code: 50007 }));
+      const { interaction, editReply } = withDm(true, send);
+      const { execute } = await import("../../src/bot/commands/connection/daily/reminder.js");
+      await execute(interaction);
+      expect(replyOf(editReply)).toContain("your DMs are closed");
+      expect(savedRecord().dmBlockedAt).toEqual(expect.any(Number));
+    });
+
+    it("says so when the test DM failed for another reason, without calling the DMs closed", async () => {
+      const send = vi.fn().mockRejectedValue(new Error("ECONNRESET"));
+      const { interaction, editReply } = withDm(true, send);
+      const { execute } = await import("../../src/bot/commands/connection/daily/reminder.js");
+      await execute(interaction);
+      expect(replyOf(editReply)).toContain("did not go through");
+      expect(replyOf(editReply)).not.toContain("your DMs are closed");
+      expect(savedRecord().dmBlockedAt).toBeUndefined();
+    });
+
+    it("clears an earlier closed-DM mark when the test DM arrives", async () => {
+      vi.mocked(loadClaimedStore).mockResolvedValue({
+        version: 2,
+        servers: {
+          main: { u1: { lastClaim: 5, currentStreak: 2, bonusStreak: 2, longestStreak: 2, rewards: [], dmBlockedAt: 99 } },
+        },
+      } as never);
+      const { interaction } = withDm(true, vi.fn().mockResolvedValue(undefined));
+      const { execute } = await import("../../src/bot/commands/connection/daily/reminder.js");
+      await execute(interaction);
+      expect(savedRecord().dmBlockedAt).toBeUndefined();
+    });
+
+    it("sends no DM when reminders are turned off", async () => {
+      const send = vi.fn().mockResolvedValue(undefined);
+      const { interaction } = withDm(false, send);
+      const { execute } = await import("../../src/bot/commands/connection/daily/reminder.js");
+      await execute(interaction);
+      expect(send).not.toHaveBeenCalled();
+    });
   });
 });
 

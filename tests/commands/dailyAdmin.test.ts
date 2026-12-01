@@ -110,6 +110,11 @@ function replyText(editReply: ReturnType<typeof vi.fn>): string {
   return String(embed.data.description ?? embed.data.title ?? "");
 }
 
+/** The line per server in /daily-admin show; the lines under it start with an arrow. */
+function serverLines(text: string): string[] {
+  return text.split("\n").filter((line) => !line.startsWith("↳"));
+}
+
 let store: { version: number; servers: Record<string, Record<string, unknown>> };
 
 beforeEach(() => {
@@ -172,7 +177,7 @@ describe("/daily-admin tenant isolation", () => {
     const text = replyText(editReply);
     expect(text).toContain("a");
     expect(text).not.toContain("**b**");
-    expect(text.split("\n")).toHaveLength(1);
+    expect(serverLines(text)).toHaveLength(1);
   });
 
   it("operators may reset any server and see every record", async () => {
@@ -188,6 +193,6 @@ describe("/daily-admin tenant isolation", () => {
     store.servers["b"]!["target"] = { ...record };
     const show = call({ sub: "show", userId: "operator", guildId: "g1" });
     await execute(show.interaction);
-    expect(replyText(show.editReply).split("\n")).toHaveLength(2);
+    expect(serverLines(replyText(show.editReply))).toHaveLength(2);
   });
 });
