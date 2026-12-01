@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { MessageFlags } from "discord.js";
 
 vi.mock("../../../src/core/utils/logger.js", () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -107,7 +108,7 @@ describe("relay notices", () => {
     });
     expect(await handleRelayInteraction(press("g1") as never)).toBe(true);
     expect(isRelayOptedOut("g1", "u1")).toBe(true);
-    expect(reply.mock.calls[0]![0]).toMatchObject({ ephemeral: true });
+    expect(reply.mock.calls[0]![0]).toMatchObject({ flags: MessageFlags.Ephemeral });
 
     expect(await handleRelayInteraction(press("other") as never)).toBe(true);
     expect(isRelayOptedOut("other", "u1")).toBe(false);

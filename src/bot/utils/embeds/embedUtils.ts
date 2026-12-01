@@ -4,6 +4,7 @@ import {
   ButtonStyle,
   EmbedBuilder,
   ComponentType,
+  MessageFlags,
   type APIEmbedField,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
@@ -337,7 +338,7 @@ export async function handlePagination(
     if (i.user.id !== interaction.user.id) {
       await i.reply({
         content: t("pagination.notForYou", {}, guildId),
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }

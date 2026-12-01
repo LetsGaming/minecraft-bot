@@ -7,7 +7,7 @@
  * this way. A dead button is worse than no button: it teaches people the
  * bot's offers do not work.
  */
-import type { Interaction } from "discord.js";
+import { MessageFlags, type Interaction } from "discord.js";
 import {
   findHint,
   HINT_PREFIX,
@@ -53,7 +53,7 @@ export async function handleFollowUpHintInteraction(
   if (interaction.user.id !== parsed.userId) {
     await interaction.reply({
       content: t("hint.notYours"),
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
     return true;
   }
@@ -78,12 +78,12 @@ export async function handleFollowUpHintInteraction(
     await interaction.update({ components: [] });
     await interaction.followUp({
       content: t(hint.confirmKey),
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
   } catch (err) {
     log.error("hint", `Applying ${parsed.hintId} failed: ${errMsg(err)}`);
     await interaction
-      .followUp({ content: t("hint.failed"), ephemeral: true })
+      .followUp({ content: t("hint.failed"), flags: MessageFlags.Ephemeral })
       .catch(() => {
         /* the interaction may already be gone */
       });

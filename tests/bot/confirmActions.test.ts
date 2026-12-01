@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { MessageFlags } from "discord.js";
 
 vi.mock("../../src/core/utils/logger.js", () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -101,14 +102,14 @@ describe("handleConfirmInteraction", () => {
     expect(handler).not.toHaveBeenCalled();
     const [[payload]] = i.update.mock.calls as [[{ components: { toJSON(): { components: { disabled?: boolean }[] } }[] }]];
     expect(payload.components[0]!.toJSON().components.every((c) => c.disabled)).toBe(true);
-    expect(i.followUp).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
+    expect(i.followUp).toHaveBeenCalledWith(expect.objectContaining({ flags: MessageFlags.Ephemeral }));
   });
 
   it("refuses someone else's press", async () => {
     const i = button(id("yes", "admin"), "intruder");
     await handleConfirmInteraction(i as never, NOW);
     expect(handler).not.toHaveBeenCalled();
-    expect(i.reply).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }));
+    expect(i.reply).toHaveBeenCalledWith(expect.objectContaining({ flags: MessageFlags.Ephemeral }));
   });
 
   it("re-checks admin status at press time", async () => {

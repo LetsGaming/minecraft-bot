@@ -12,6 +12,7 @@ import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  MessageFlags,
   type Client,
   type Interaction,
 } from "discord.js";
@@ -153,13 +154,13 @@ export async function handleRelayInteraction(interaction: Interaction): Promise<
 
   await runWithGuildLocale(guildId, async () => {
     if (interaction.guildId !== guildId) {
-      await interaction.reply({ content: t("bridge.guildOnly"), ephemeral: true });
+      await interaction.reply({ content: t("bridge.guildOnly"), flags: MessageFlags.Ephemeral });
       return;
     }
     const changed = setRelayOptOut(guildId, interaction.user.id, true);
     await interaction.reply({
       content: t(changed ? "bridge.optedOut" : "bridge.alreadyOptedOut"),
-      ephemeral: true,
+      flags: MessageFlags.Ephemeral,
     });
   });
   return true;

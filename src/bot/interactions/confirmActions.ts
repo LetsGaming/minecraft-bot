@@ -5,10 +5,11 @@
  * carry the action, server, user and expiry, so nothing is kept in memory
  * between the question and the answer and a restart in between is harmless.
  */
-import type {
-  ButtonInteraction,
-  ChatInputCommandInteraction,
-  Interaction,
+import {
+  MessageFlags,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
+  type Interaction,
 } from "discord.js";
 import { t, runWithGuildLocale } from "@mcbot/core/utils/i18n.js";
 import { log } from "@mcbot/core/utils/logger.js";
@@ -105,13 +106,13 @@ export async function handleConfirmInteraction(
 
   await runWithGuildLocale(guildId, async () => {
     if (interaction.user.id !== parsed.userId) {
-      await interaction.reply({ content: t("confirm.notYours"), ephemeral: true });
+      await interaction.reply({ content: t("confirm.notYours"), flags: MessageFlags.Ephemeral });
       return;
     }
 
     if (now > parsed.expiresAt) {
       await interaction.update({ components: [disabledRow(parsed, guildId)] });
-      await interaction.followUp({ content: t("confirm.expired"), ephemeral: true });
+      await interaction.followUp({ content: t("confirm.expired"), flags: MessageFlags.Ephemeral });
       return;
     }
 
