@@ -65,6 +65,12 @@
     "undici": "^6.27.0",
     "openapi-typescript": {
       "typescript": "$typescript"
+    },
+    "editorconfig": {
+      "minimatch": "^11.0.10"
+    },
+    "js-beautify": {
+      "glob": "^14.0.7"
     }
   }
 }
