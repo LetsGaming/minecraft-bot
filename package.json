@@ -48,8 +48,8 @@
     "rewards:migrate": "node scripts/migrate-rewards.mjs"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "@typescript-eslint/eslint-plugin": "^8.67.0",
+    "@types/node": "^26.6.12",
+    "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.67.0",
     "@vitest/coverage-v8": "^4.1.12",
     "@vue/test-utils": "^2.5.1",
@@ -58,7 +58,7 @@
     "openapi-typescript": "^7.13.0",
     "ts-json-schema-generator": "^2.10.0",
     "typescript": "^6.0.3",
-    "vite": "^8.4.0",
+    "vite": "^8.4.2",
     "vitest": "^4.1.11"
   },
   "overrides": {
