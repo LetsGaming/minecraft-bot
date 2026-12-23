@@ -94,7 +94,7 @@ either shows up as a red leg, and `release.yml` runs the same gate before it
 publishes anything. The release gate checks against the wrapper ref in the
 repository variable `WRAPPER_REF` (default `main`); set it to the wrapper tag a
 release is meant to work with. The gate job has a read-only token; only the
-publish job that follows it can write the release and the image.
+release and image jobs that follow it can write the release and the image.
 
 ## When something becomes a contract
 

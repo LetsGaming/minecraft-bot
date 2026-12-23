@@ -1,4 +1,4 @@
-# Release — on a version tag: the full CI gate, then a full build (bot +
+# Release, on a version tag: the full CI gate, then a full build (bot +
 # dashboard), a tarball artifact attached to the GitHub release, and a Docker
 # image pushed to GHCR (ghcr.io/<owner>/minecraft-bot:<version> + :latest).
 #
@@ -8,17 +8,23 @@
 # contract are red.
 #
 # AUD-030: the gate runs third-party code (npm ci of this repo and of the
-# wrapper, the wrapper's build) and gets a read-only token; only the publish
-# job, which runs none of it, can write releases and packages. Actions are
-# pinned by commit, and checkouts do not leave the token in .git/config.
+# wrapper, the wrapper's build) and gets a read-only token; only the release
+# and image jobs, which run none of it, can write releases and packages. Both
+# call the shared workflows in LetsGaming/workflows. Actions and those
+# workflows are pinned by commit, and checkouts do not leave the token in
+# .git/config.
 #
 # The release body is the CHANGELOG.md section for the tag, followed by
 # GitHub's generated notes (What's Changed / Full Changelog).
+#
+# "Run workflow" on the Actions page is a trial run: the gate, the build and
+# the image build run, and nothing is published.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -110,73 +116,26 @@ jobs:
           path: minecraft-bot-${{ github.ref_name }}.tar.gz
           if-no-files-found: error
 
-  publish:
+  # generate_release_notes builds "What's Changed" out of merged pull requests
+  # only, so anything pushed straight to main is invisible to it. The
+  # CHANGELOG section for the tag is the actual summary; the generated notes
+  # follow it.
+  release:
     needs: gate
-    runs-on: ubuntu-latest
     permissions:
       contents: write
+    uses: LetsGaming/workflows/.github/workflows/release.yml@7cf9df500429110084e71d2b187538910b8da88c # v1
+    with:
+      artifact: release-tarball
+      append-generated-notes: true
+
+  image:
+    needs: release
+    permissions:
+      contents: read
       packages: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: release-tarball
-
-      # generate_release_notes builds "What's Changed" out of merged pull
-      # requests only — anything pushed straight to main is invisible to it,
-      # which is why every release since v4.1.0 has come out as a bare compare
-      # link. The CHANGELOG section for the tag is the actual summary, and the
-      # API pre-pends `body` to the generated notes, so the release reads:
-      # our prose first, then What's Changed / Full Changelog.
-      #
-      # Matched on the "## [x.y.z]" prefix, so the dash and date that follow
-      # can be anything (the bump script writes an em dash, hand-written
-      # sections have used a hyphen).
-      - name: Extract the CHANGELOG section for this tag
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v heading="## [$version]" '
-            index($0, heading) == 1 { found = 1; next }
-            found && /^## \[/       { exit }
-            found                   { print }
-          ' CHANGELOG.md | sed -e '/./,$!d' > "$RUNNER_TEMP/release-notes.md"
-
-          if [ -s "$RUNNER_TEMP/release-notes.md" ]; then
-            echo "Release body: $(wc -l < "$RUNNER_TEMP/release-notes.md") lines from CHANGELOG.md"
-          else
-            echo "::warning::CHANGELOG.md has no '## [$version]' section (or it is empty) — the release will only carry the generated notes."
-          fi
-
-      - name: Attach artifact to the GitHub release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
-        with:
-          files: minecraft-bot-${{ github.ref_name }}.tar.gz
-          body_path: ${{ runner.temp }}/release-notes.md
-          generate_release_notes: true
-          overwrite_files: true
-
-      - name: Log in to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # GHCR repository paths must be lowercase, but github.repository keeps
-      # the owner's original casing (LetsGaming). Lowercase it here so the
-      # image name is valid regardless of how the owner/repo is capitalised.
-      - name: Compute lowercase image name
-        id: image
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push Docker image
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ steps.image.outputs.name }}:${{ github.ref_name }}
-            ${{ steps.image.outputs.name }}:latest
+    uses: LetsGaming/workflows/.github/workflows/image.yml@7cf9df500429110084e71d2b187538910b8da88c # v1
+    with:
+      tags: |
+        type=ref,event=tag
+        type=raw,value=latest
