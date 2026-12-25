@@ -4,7 +4,7 @@ import { apiGet, apiSend } from "../api";
 import { absoluteStamp } from "../utils/time";
 import { humaniseIds } from "../utils/humaniseIds";
 import { t } from "../i18n";
-import { useConfirmAction } from "./useConfirmAction";
+import { useConfirmAction, type ConfirmActionOptions } from "./useConfirmAction";
 import { useLoader } from "./useLoader";
 
 const DEFAULT_RETENTION_DAYS = 3;
@@ -14,6 +14,20 @@ export interface ConfigHistoryEntry {
   at: string;
   by: string | null;
   note: string | null;
+}
+
+function rollbackConfirm(when: string, change: string): ConfirmActionOptions {
+  return {
+    level: "disruptive",
+    tone: "warn",
+    header: t("audit.rollback.header", { when }),
+    message: t("audit.rollback.message", { change }),
+    acceptLabel: t("audit.rollback.accept"),
+    facts: [
+      { term: t("audit.rollback.factApplies"), detail: t("audit.rollback.applies") },
+      { term: t("audit.rollback.factRecover"), detail: t("audit.rollback.recover") },
+    ],
+  };
 }
 
 /**
@@ -43,18 +57,7 @@ export function useConfigHistory(knownGuildName: (id: string) => string | undefi
   }
 
   async function confirmRollback(entry: ConfigHistoryEntry): Promise<void> {
-    const when = absoluteStamp(entry.at);
-    const result = await confirmAction({
-      level: "disruptive",
-      tone: "warn",
-      header: t("audit.rollback.header", { when }),
-      message: t("audit.rollback.message", { change: changeName(entry) }),
-      acceptLabel: t("audit.rollback.accept"),
-      facts: [
-        { term: t("audit.rollback.factApplies"), detail: t("audit.rollback.applies") },
-        { term: t("audit.rollback.factRecover"), detail: t("audit.rollback.recover") },
-      ],
-    });
+    const result = await confirmAction(rollbackConfirm(absoluteStamp(entry.at), changeName(entry)));
     if (result === "confirm") await doRollback(entry.id);
   }
 
