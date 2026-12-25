@@ -5,7 +5,7 @@
     "src/bot/commands/server/control.ts": 440,
     "src/bot/index.ts": 425,
     "src/bot/interactions/whitelistApplications.ts": 492,
-    "src/bot/logWatcher/initMinecraftCommands.ts": 470,
+    "src/bot/logWatcher/initMinecraftCommands.ts": 388,
     "src/bot/logWatcher/watchers/log/chatBridge.ts": 618,
     "src/bot/logWatcher/watchers/monitors/downtimeMonitor.ts": 441,
     "src/bot/logWatcher/watchers/schedulers/leaderboardScheduler.ts": 378,
@@ -187,8 +187,8 @@
     },
     "src/bot/logWatcher/initMinecraftCommands.ts": {
       "count": 2,
-      "maxLines": 137,
-      "maxComplexity": 7
+      "maxLines": 106,
+      "maxComplexity": 9
     },
     "src/bot/logWatcher/watchers/log/advancements.ts": {
       "count": 1,

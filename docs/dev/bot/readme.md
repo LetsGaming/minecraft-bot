@@ -22,7 +22,8 @@ src/bot/
 │   ├── logWatcher.ts     The in-game command registry and the ILogWatcher type
 │   ├── RemoteLogWatcher.ts   SSE stream from the API wrapper; the only watcher
 │   ├── defineCommand.ts  Declarative framework for in-game !commands
-│   ├── initMinecraftCommands.ts   Wires watchers + schedulers per server
+│   ├── initMinecraftCommands.ts   Runs the features per server and at startup
+│   ├── features.ts                Finds the *.feature.ts files under watchers/
 │   ├── commands/<category>/<name>.ts   In-game !commands, same categories
 │   │                     as commands/ above; /seed is info/, so !seed is too
 │   └── watchers/

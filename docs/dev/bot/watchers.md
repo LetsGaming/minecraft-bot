@@ -1,14 +1,40 @@
 # Watchers and scheduled tasks
 
 Background features live in `src/bot/logWatcher/watchers/`, grouped by what
-starts them. All of them are wired once from `initMinecraftCommands.ts`, and
-the entry point's name tells you which group a file belongs in:
+starts them:
 
 | Directory | Starts on | Entry point |
 |---|---|---|
 | `log/` | a matching log line | `register*Watcher(logWatcher, …)` |
 | `monitors/` | a timer, and alerts when a condition holds | `start*Monitor(client, …)` |
 | `schedulers/` | a timer, and does the thing | `start*` / `reconcile*` |
+
+Nothing is wired by hand. Next to each feature sits a `<name>.feature.ts` file that
+says when to run it, and [`features.ts`](../../../src/bot/logWatcher/features.ts)
+finds every such file at startup. A new watcher or scheduler is therefore new
+files only:
+
+```ts
+// src/bot/logWatcher/watchers/log/villagerDeaths.feature.ts
+import type { BotFeature } from "../../features.js";
+import { registerVillagerDeathWatcher } from "./villagerDeaths.js";
+
+export default {
+  order: 45,
+  wireServer: ({ watcher, client, guildConfigs }) =>
+    registerVillagerDeathWatcher(watcher, client, guildConfigs),
+} satisfies BotFeature;
+```
+
+| Hook | Runs | Use it for |
+|---|---|---|
+| `wireServer` | for each server, before its log watcher starts | subscribing to log lines |
+| `startForServer` | for each server, once its watcher runs | a per-server timer; return `{ stop }` and it is stopped when the server is removed |
+| `start` | once, after every server is wired | a global timer or a Discord listener |
+| `reconcile` | after every config reload | re-arming from the new config |
+
+`order` decides the sequence, lowest first. It matters when one log line matches
+several watchers: their handlers run in that order. Leave gaps.
 
 `notifyGuilds.ts`, `watchFirer.ts`, `poller.ts`, `sendQueue.ts` and
 `discordErrors.ts` sit at the root: all are called from more than one group and
@@ -39,8 +65,7 @@ export function registerVillagerDeathWatcher(
 }
 ```
 
-Then wire it in `initMinecraftCommands.ts`, next to the existing `register*`
-calls inside the per-server loop.
+Then add the `villagerDeaths.feature.ts` file shown above. `initMinecraftCommands.ts` needs no edit.
 
 **Type it against `ILogWatcher`.** Every server is watched through
 `RemoteLogWatcher`, an SSE stream from the wrapper. Watcher code depends on the
@@ -104,7 +129,7 @@ feature silently dead for every guild the setup wizard had configured.
 
 Export a `startX(client, guildConfigs)` that runs its work through
 `startPoller(name, fn, ms)` from `poller.ts`, returns the `{ stop }` handle, and is
-called once from `initMinecraftCommands.ts`. The poller arms the next tick only
+called once from the `start` hook of its `.feature.ts` file. The poller arms the next tick only
 after the previous one settled, so ticks never overlap, and a tick that throws is
 logged instead of ending the loop. Pass a function as the interval to pick it
 fresh from the live config before each tick.

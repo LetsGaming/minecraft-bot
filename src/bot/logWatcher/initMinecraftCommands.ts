@@ -5,8 +5,6 @@ import { getGlobalWatchers } from "./logWatcher.js";
 import { RemoteLogWatcher } from "./RemoteLogWatcher.js";
 import {
   getAllInstances,
-  getFirstInstance,
-  getServerInstance,
   addServerInstance,
   removeServerInstance,
 } from "@mcbot/core/utils/server/server.js";
@@ -21,51 +19,20 @@ import type {
   InGameCommandResult,
 } from "@mcbot/core/types/index.js";
 
-// Watchers
-import {
-  registerChatBridge,
-  setupDiscordToMc,
-  reportBridgeProblems,
-  invalidateWebhookCache,
-} from "./watchers/log/chatBridge.js";
+import { reportBridgeProblems, invalidateWebhookCache } from "./watchers/log/chatBridge.js";
 import {
   liveGuildConfigs,
   type GuildConfigSource,
 } from "../utils/guild/guildConfigs.js";
-import { registerJoinLeaveWatcher } from "./watchers/log/joinLeave.js";
-import { registerDeathWatcher } from "./watchers/log/deaths.js";
-import { registerAdvancementWatcher } from "./watchers/log/advancements.js";
-import { registerServerEventWatcher } from "./watchers/log/serverEvents.js";
-import {
-  startTpsMonitor,
-  type TpsMonitorHandle,
-} from "./watchers/monitors/tpsMonitor.js";
-import { startLeaderboardScheduler } from "./watchers/schedulers/leaderboardScheduler.js";
-import {
-  startStatusEmbed,
-  reconcileStatusEmbed,
-} from "./watchers/schedulers/statusEmbed.js";
-import { startDowntimeMonitor } from "./watchers/monitors/downtimeMonitor.js";
-import { startUpgradeMonitor } from "./watchers/monitors/upgradeMonitor.js";
-import { startDailyReminderScheduler } from "./watchers/schedulers/dailyReminderScheduler.js";
-import { startChannelPurge } from "./watchers/schedulers/channelPurge.js";
-import { startHostResourcesMonitor } from "./watchers/monitors/hostResourcesMonitor.js";
-import { startPollScheduler } from "./watchers/schedulers/pollScheduler.js";
-import { startTempBanScheduler } from "./watchers/schedulers/tempBanScheduler.js";
-import { startSkinScheduler } from "./watchers/schedulers/skinScheduler.js";
+import { botFeatures, type BotRuntime, type ServerWiring, type Stoppable } from "./features.js";
 import { pruneCommandUsage } from "@mcbot/core/utils/commands/commandUsage.js";
 import { pruneSessions } from "@mcbot/core/utils/stores/sessionStore.js";
-import { registerSleepWatcher } from "./watchers/log/sleepWatcher.js";
-import { registerConsoleRelay } from "./watchers/log/consoleRelay.js";
-import { startUpdateNotifier } from "./watchers/monitors/updateNotifier.js";
 import { startPlayerCountSampler } from "@mcbot/core/utils/stores/playerCountHistory.js";
 import { commandEnabledAnywhere } from "@mcbot/core/utils/commands/commandPolicy.js";
 import {
   registerManifestCommands,
   flushCommandManifest,
 } from "@mcbot/core/utils/commands/commandManifest.js";
-import { reconcileRestartSchedules } from "./watchers/schedulers/restartScheduler.js";
-import { startMilestoneWatcher } from "./watchers/monitors/milestoneWatcher.js";
 import { ensureApplicationPrompts } from "../interactions/whitelistApplications.js";
 import { ensureRelayNotices } from "../interactions/relayNotice.js";
 import { errMsg } from "@mcbot/core/utils/error.js";
@@ -78,7 +45,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 interface ServerHandles {
   watcher: RemoteLogWatcher;
-  tpsMonitor: TpsMonitorHandle | null;
+  /** What the features started for this server; stopped when it is removed. */
+  started: Stoppable[];
   /** How many of the global (in-game command) watchers this watcher has. */
   globalsWired: number;
 }
@@ -132,18 +100,17 @@ async function wireServer(
   }
   const globalsWired = globals.length;
 
-  registerChatBridge(watcher, client, guildConfigs, getServerIds);
-  registerJoinLeaveWatcher(watcher, client, guildConfigs);
-  registerDeathWatcher(watcher, client, guildConfigs);
-  registerAdvancementWatcher(watcher, client, guildConfigs);
-  registerServerEventWatcher(watcher, client, guildConfigs);
-  registerSleepWatcher(watcher);
-  registerConsoleRelay(watcher, client, server.id);
+  const features = await botFeatures();
+  const wiring: ServerWiring = { server, watcher, client, guildConfigs };
+  for (const feature of features) feature.wireServer?.(wiring);
 
-  let tpsMonitor: TpsMonitorHandle | null = null;
+  const started: Stoppable[] = [];
   try {
     await watcher.start(client);
-    tpsMonitor = startTpsMonitor(server, client, guildConfigs);
+    for (const feature of features) {
+      const handle = feature.startForServer?.(wiring);
+      if (handle) started.push(handle);
+    }
   } catch (err) {
     try {
       watcher.stop();
@@ -153,7 +120,7 @@ async function wireServer(
     throw err;
   }
 
-  serverHandles.set(server.id, { watcher, tpsMonitor, globalsWired });
+  serverHandles.set(server.id, { watcher, started, globalsWired });
 }
 
 function unwireServer(serverId: string): void {
@@ -164,7 +131,7 @@ function unwireServer(serverId: string): void {
     } catch {
       // best-effort: a watcher that failed to start has nothing to stop
     }
-    handles.tpsMonitor?.stop();
+    for (const handle of handles.started) handle.stop();
     serverHandles.delete(serverId);
   }
   forgetServer(serverId);
@@ -221,45 +188,11 @@ export async function initMinecraftCommands(client: Client): Promise<void> {
     await wireServer(server, client, liveGuildConfigs);
   }
 
-  // ── 3. Discord → MC chat bridge ──
-  // Every bridge is bound to exactly one server (resolveGuildBridges):
-  // the channel a message is typed in decides which server it reaches.
-  setupDiscordToMc(
-    client,
-    liveGuildConfigs,
-    (id) => (id ? getServerInstance(id) : getFirstInstance()),
-    getServerIds,
-  );
+  // ── 3. Features that run once: schedulers, monitors, the Discord side of the bridge ──
+  const runtime: BotRuntime = { client, guildConfigs: liveGuildConfigs, config: cfg };
+  for (const feature of await botFeatures()) feature.start?.(runtime);
 
-  // ── 4. Scheduled leaderboard auto-poster ──
-  startLeaderboardScheduler(client, liveGuildConfigs);
-
-  // ── 5. Persistent status embed ──
-  startStatusEmbed(client, liveGuildConfigs);
-
-  // ── 5b. Daily claim reminders ──
-  startDailyReminderScheduler(client);
-
-  // ── 6. Downtime monitor ──
-  // Pass the provider so reconciled server additions/removals are
-  // monitored without restarting the timer.
-  startDowntimeMonitor(getAllInstances, client, liveGuildConfigs);
-
-  // Live message for a server upgrade, and quiet downtime alerts while it runs.
-  startUpgradeMonitor(getAllInstances, client, liveGuildConfigs);
-
-  // Disk-full early warning for local instances (hostAlerts config).
-  startHostResourcesMonitor(getAllInstances, client, liveGuildConfigs);
-
-  // Re-arm open polls (close timers + button collectors) after restart.
-  startPollScheduler(client);
-
-  // Re-arm timed bans; anything that expired during downtime is pardoned now.
-  startTempBanScheduler(client);
-
-  // Current skin hash of every known player, so heads show the skin worn now.
-  startSkinScheduler();
-
+  // ── 4. Housekeeping ──
   // Usage rows past the retention window. Once at startup and once a day
   // after. The table only grows by a few hundred rows a day, so this is
   // housekeeping rather than anything time-critical.
@@ -277,29 +210,16 @@ export async function initMinecraftCommands(client: Client): Promise<void> {
   pruneOldSessions();
   setInterval(pruneOldSessions, MS.day).unref();
 
-  // ── 8. Daily channel purge ──
-  startChannelPurge(client, liveGuildConfigs);
-
-  // ── 9. Daily release check (opt-out via updateNotifier.enabled) ──
-  startUpdateNotifier(client);
-
-  // ── 10. Player-count history sampler ──
-  // No-ops per server while the status pass keeps feeding fresh samples;
-  // covers deployments that run neither status embed nor presence.
+  // Player-count history sampler. No-ops per server while the status pass keeps
+  // feeding fresh samples; covers deployments that run neither status embed nor presence.
   startPlayerCountSampler(getAllInstances);
 
-  // ── 11. Scheduled restarts ──
-  reconcileRestartSchedules(client, cfg);
-
-  // ── 12. Milestone announcements (only when configured) ──
-  startMilestoneWatcher(client);
-
-  // ── 13. Whitelist application prompts ──
+  // ── 5. Whitelist application prompts ──
   await ensureApplicationPrompts(client, liveGuildConfigs).catch((err) => {
     log.warn("wlapp", `Prompt setup failed: ${errMsg(err)}`);
   });
 
-  // ── 14. Relay notices (only for channels in a relay group) ──
+  // ── 6. Relay notices (only for channels in a relay group) ──
   await ensureRelayNotices(client, liveGuildConfigs, getServerIds);
 
   log.info(
@@ -423,13 +343,11 @@ async function doReconcile(
     ),
   );
 
-  // Presence / statusEmbed can be flipped by a reload: arm or disarm the
-  // shared status timer so neither direction needs a restart.
-  await safe("Status/presence reconcile", () => reconcileStatusEmbed(client, freshConfig));
-
-  // Restart schedules are cheap to rebuild: clear and re-arm from the
-  // fresh config so schedule edits apply without a process restart.
-  await safe("Restart-schedule reconcile", () => reconcileRestartSchedules(client, freshConfig));
+  const runtime: BotRuntime = { client, guildConfigs: liveGuildConfigs, config: freshConfig };
+  for (const feature of await botFeatures()) {
+    const { reconcile } = feature;
+    if (reconcile) await safe(reconcile.label, () => reconcile.run(runtime));
+  }
 
   // Guild blocks are re-read live by the watchers themselves, but a
   // newly added guild's bridge misconfiguration would otherwise only be
