@@ -12,7 +12,7 @@
  * because a confidently wrong join address or loader costs someone an evening.
  */
 
-import { SlashCommandBuilder } from "discord.js";
+import { SlashCommandBuilder, type EmbedBuilder } from "discord.js";
 import { createEmbed } from "../../utils/embeds/embedUtils.js";
 import { EmbedColor } from "../../utils/embeds/embedColors.js";
 import { withErrorHandling } from "../middleware.js";
@@ -58,6 +58,17 @@ export const execute = withErrorHandling(async (interaction) => {
     inline: false,
   });
 
+  addVersionFields(embed, version, guildId);
+  await addModsField(embed, server, guildId);
+
+  await interaction.editReply({ embeds: [embed] });
+});
+
+function addVersionFields(
+  embed: EmbedBuilder,
+  version: ReturnType<typeof parseVersionName>,
+  guildId: string | undefined,
+): void {
   embed.addFields({
     name: t("info.version", {}, guildId),
     value: version.minecraftVersion ?? t("info.versionUnknown", {}, guildId),
@@ -69,7 +80,15 @@ export const execute = withErrorHandling(async (interaction) => {
     value: version.loader ?? t("info.loaderUnknown", {}, guildId),
     inline: true,
   });
+}
 
+/** The configured modpack, or else how many mods a client has to install. */
+async function addModsField(
+  embed: EmbedBuilder,
+  server: ReturnType<typeof resolveServer>,
+  guildId: string | undefined,
+): Promise<void> {
+  const cfg = server.config;
   if (cfg.modpack) {
     const { name, version: packVersion, url } = cfg.modpack;
     const label = packVersion ? `${name} ${packVersion}` : name;
@@ -88,9 +107,7 @@ export const execute = withErrorHandling(async (interaction) => {
       inline: false,
     });
   }
-
-  await interaction.editReply({ embeds: [embed] });
-});
+}
 
 /**
  * How many mods a client must install, as a sentence.

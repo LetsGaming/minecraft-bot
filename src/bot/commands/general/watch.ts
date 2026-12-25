@@ -10,7 +10,7 @@
  * monitor and the join watcher do the firing. DMs must be open, the
  * reply says so, since a watch that can't deliver is worthless.
  */
-import { SlashCommandBuilder } from "discord.js";
+import { SlashCommandBuilder, type ChatInputCommandInteraction } from "discord.js";
 import { withErrorHandling } from "../middleware.js";
 import { resolveServer } from "../../utils/guild/guildRouter.js";
 import { createSuccessEmbed, createEmbed } from "../../utils/embeds/embedUtils.js";
@@ -82,47 +82,95 @@ function subscribe(watch: Watch): void {
   if (result.status === "duplicate") throw new Error(t("watch.duplicate"));
 }
 
+async function listWatches(
+  interaction: ChatInputCommandInteraction,
+  mine: Watch[],
+): Promise<void> {
+  const lines = mine.map((w) =>
+    w.kind === "server"
+      ? t("watch.listServer", { id: w.id, server: w.serverId })
+      : t("watch.listPlayer", {
+          id: w.id,
+          player: w.player ?? "?",
+          server: w.serverId,
+        }),
+  );
+  const embed = createEmbed({
+    title: t("watch.listTitle"),
+    description: lines.length > 0 ? lines.join("\n") : t("watch.listNone"),
+    color: EmbedColor.Info,
+  });
+  await interaction.editReply({ embeds: [embed] });
+}
+
+async function removeWatch(
+  interaction: ChatInputCommandInteraction,
+): Promise<void> {
+  const id = interaction.options.getString("id", true).trim();
+  const removed = updateWatchStore((current) => {
+    const index = current.watches.findIndex(
+      (w) => w.id === id && w.userId === interaction.user.id,
+    );
+    if (index < 0) return false;
+    current.watches.splice(index, 1);
+    return true;
+  });
+  if (!removed) throw new Error(t("watch.notFound", { id }));
+  await interaction.editReply({
+    embeds: [createSuccessEmbed(t("watch.removed", { id }), { title: t("watch.removedTitle") })],
+  });
+}
+
+async function watchPlayer(
+  interaction: ChatInputCommandInteraction,
+  serverId: string,
+): Promise<void> {
+  const player = requireMcName(interaction, "player");
+  subscribe({
+    id: newWatchId(),
+    userId: interaction.user.id,
+    kind: "player",
+    serverId,
+    player: player.toLowerCase(),
+    createdAt: Date.now(),
+  });
+  await interaction.editReply({
+    embeds: [
+      createSuccessEmbed(t("watch.playerArmed", { player, server: serverId }), {
+        title: t("watch.armedTitle"),
+      }),
+    ],
+  });
+}
+
+async function watchServer(
+  interaction: ChatInputCommandInteraction,
+  serverId: string,
+): Promise<void> {
+  subscribe({
+    id: newWatchId(),
+    userId: interaction.user.id,
+    kind: "server",
+    serverId,
+    createdAt: Date.now(),
+  });
+  await interaction.editReply({
+    embeds: [
+      createSuccessEmbed(t("watch.serverArmed", { server: serverId }), {
+        title: t("watch.armedTitle"),
+      }),
+    ],
+  });
+}
+
 export const execute = withErrorHandling(
   async (interaction) => {
     const sub = interaction.options.getSubcommand();
     const store = await loadWatchStore();
     const mine = store.watches.filter((w) => w.userId === interaction.user.id);
 
-    if (sub === "list") {
-      const lines = mine.map((w) =>
-        w.kind === "server"
-          ? t("watch.listServer", { id: w.id, server: w.serverId })
-          : t("watch.listPlayer", {
-              id: w.id,
-              player: w.player ?? "?",
-              server: w.serverId,
-            }),
-      );
-      const embed = createEmbed({
-        title: t("watch.listTitle"),
-        description: lines.length > 0 ? lines.join("\n") : t("watch.listNone"),
-        color: EmbedColor.Info,
-      });
-      await interaction.editReply({ embeds: [embed] });
-      return;
-    }
-
-    if (sub === "remove") {
-      const id = interaction.options.getString("id", true).trim();
-      const removed = updateWatchStore((current) => {
-        const index = current.watches.findIndex(
-          (w) => w.id === id && w.userId === interaction.user.id,
-        );
-        if (index < 0) return false;
-        current.watches.splice(index, 1);
-        return true;
-      });
-      if (!removed) throw new Error(t("watch.notFound", { id }));
-      await interaction.editReply({
-        embeds: [createSuccessEmbed(t("watch.removed", { id }), { title: t("watch.removedTitle") })],
-      });
-      return;
-    }
+    if (sub === "list") return listWatches(interaction, mine);
+    if (sub === "remove") return removeWatch(interaction);
 
     // server / player subscribe
     if (mine.length >= MAX_WATCHES_PER_USER) {
@@ -130,41 +178,8 @@ export const execute = withErrorHandling(
     }
     const server = resolveServer(interaction);
 
-    if (sub === "player") {
-      const player = requireMcName(interaction, "player");
-      subscribe({
-        id: newWatchId(),
-        userId: interaction.user.id,
-        kind: "player",
-        serverId: server.id,
-        player: player.toLowerCase(),
-        createdAt: Date.now(),
-      });
-      await interaction.editReply({
-        embeds: [
-          createSuccessEmbed(t("watch.playerArmed", { player, server: server.id }), {
-            title: t("watch.armedTitle"),
-          }),
-        ],
-      });
-      return;
-    }
-
-    // server
-    subscribe({
-      id: newWatchId(),
-      userId: interaction.user.id,
-      kind: "server",
-      serverId: server.id,
-      createdAt: Date.now(),
-    });
-    await interaction.editReply({
-      embeds: [
-        createSuccessEmbed(t("watch.serverArmed", { server: server.id }), {
-          title: t("watch.armedTitle"),
-        }),
-      ],
-    });
+    if (sub === "player") return watchPlayer(interaction, server.id);
+    return watchServer(interaction, server.id);
   },
   { ephemeral: true },
 );

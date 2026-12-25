@@ -43,9 +43,17 @@ function claimRarity(view: ClaimView): RewardRarity {
   );
 }
 
-/** The public embed for a successful (or queued) claim. */
-export function buildClaimEmbed(view: ClaimView): EmbedBuilder {
-  const { granted, pool } = view;
+/** The last block of a claim: a broken streak, then the caller's note. */
+function closingNotes(lostStreak: number, note: string | undefined): string[] {
+  const notes: string[] = [];
+  if (lostStreak > 1) notes.push(`💔 ${t("daily.streakLost", { previous: lostStreak })}`);
+  if (note) notes.push(note);
+  return notes;
+}
+
+/** The find, the extra rewards and the closing notes, one block each. */
+function claimSections(view: ClaimView): string[] {
+  const { granted } = view;
   const mainRarity = rarityOf(granted.main);
   const hitMilestone = granted.streakBonus.length > 0;
 
@@ -56,10 +64,15 @@ export function buildClaimEmbed(view: ClaimView): EmbedBuilder {
   if (hitMilestone) {
     sections.push(milestoneBlock(t("daily.bonusHeading", { days: granted.bonusStreak }), granted.streakBonus));
   }
-  const notes: string[] = [];
-  if (view.lostStreak > 1) notes.push(`💔 ${t("daily.streakLost", { previous: view.lostStreak })}`);
-  if (view.note) notes.push(view.note);
+  const notes = closingNotes(view.lostStreak, view.note);
   if (notes.length > 0) sections.push(notes.join("\n"));
+  return sections;
+}
+
+/** The public embed for a successful (or queued) claim. */
+export function buildClaimEmbed(view: ClaimView): EmbedBuilder {
+  const { granted, pool } = view;
+  const sections = claimSections(view);
 
   const color = embedColorFor(`rarity.${claimRarity(view)}`);
 
@@ -123,8 +136,7 @@ export function buildCooldownEmbed(opts: {
   });
 }
 
-/** The embed when the player is offline and the reward waits for the next join. */
-export function buildQueuedEmbed(opts: {
+interface QueuedView {
   player: string;
   server: string;
   queued: number;
@@ -142,11 +154,14 @@ export function buildQueuedEmbed(opts: {
   notice?: string;
   /** A closing line, e.g. a problem with the player's reminders. */
   note?: string;
-}): EmbedBuilder {
-  const same = (a: DailyRewardItem, b: DailyRewardItem | null | undefined): boolean =>
-    b != null && (a === b || (a.item === b.item && a.amount === b.amount));
-  const main = opts.main ?? null;
-  const rest = opts.rewards.filter((item) => !same(item, main) && !same(item, opts.lucky));
+}
+
+function sameItem(a: DailyRewardItem, b: DailyRewardItem | null | undefined): boolean {
+  return b != null && (a === b || (a.item === b.item && a.amount === b.amount));
+}
+
+function queuedSections(opts: QueuedView, main: DailyRewardItem | null): string[] {
+  const rest = opts.rewards.filter((item) => !sameItem(item, main) && !sameItem(item, opts.lucky));
 
   const lost = (opts.lostStreak ?? 0) > 1;
   const sections: string[] = [
@@ -157,11 +172,15 @@ export function buildQueuedEmbed(opts: {
   if (rest.length > 0) {
     sections.push(main ? milestoneBlock(t("daily.bonusHeadingPlain"), rest) : itemBullets(rest));
   }
-  const notes = [
-    ...(lost ? [`💔 ${t("daily.streakLost", { previous: opts.lostStreak ?? 0 })}`] : []),
-    ...(opts.note ? [opts.note] : []),
-  ];
+  const notes = closingNotes(opts.lostStreak ?? 0, opts.note);
   if (notes.length > 0) sections.push(notes.join("\n"));
+  return sections;
+}
+
+/** The embed when the player is offline and the reward waits for the next join. */
+export function buildQueuedEmbed(opts: QueuedView): EmbedBuilder {
+  const main = opts.main ?? null;
+  const sections = queuedSections(opts, main);
 
   return createPlayerEmbed(opts.player, {
     title: `📦 ${t("daily.queuedTitle")}`,

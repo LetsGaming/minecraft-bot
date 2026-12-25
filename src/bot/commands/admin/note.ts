@@ -105,6 +105,12 @@ export const data = new SlashCommandBuilder()
       ),
   );
 
+interface ResolvedNotes {
+  uuid: string;
+  name: string;
+  entry: PlayerNotesEntry | null;
+}
+
 /**
  * Resolve the note entry for a name: prefer the UUID via the server's
  * whitelist/usercache; fall back to the stored last-known name so notes
@@ -114,7 +120,7 @@ async function resolveNotes(
   interaction: ChatInputCommandInteraction,
   playerName: string,
   store: Awaited<ReturnType<typeof loadNotesStore>>,
-): Promise<{ uuid: string; name: string; entry: PlayerNotesEntry | null }> {
+): Promise<ResolvedNotes> {
   const server = resolveServer(interaction);
   const known = await findPlayer(playerName, server).catch(() => null);
   if (known) {
@@ -131,6 +137,103 @@ async function resolveNotes(
   return { uuid: "", name: playerName, entry: null };
 }
 
+async function addPlayerNote(
+  interaction: ChatInputCommandInteraction,
+  resolved: ResolvedNotes,
+  playerName: string,
+): Promise<void> {
+  if (!resolved.uuid) {
+    throw new Error(t("note.unknownPlayer", { player: playerName }));
+  }
+  const text = interaction.options
+    .getString("text", true)
+    .trim()
+    .slice(0, MAX_NOTE_LENGTH);
+  if (!text) throw new Error(t("note.emptyText"));
+
+  // Written against the current store: resolveNotes awaited a name lookup.
+  const uuid = resolved.uuid;
+  await updateNotesStore((current) =>
+    addNote(current, uuid, resolved.name, {
+      text,
+      author: interaction.user.tag,
+      authorId: interaction.user.id,
+      createdAt: formatDatetime(),
+    }),
+  );
+
+  await auditAdminAction(interaction, {
+    action: "note add",
+    detail: `${resolved.name}: ${text.slice(0, 80)}`,
+  });
+
+  await interaction.editReply({
+    embeds: [
+      createEmbed({
+        title: t("note.addedTitle"),
+        description: t("note.added", { player: resolved.name }),
+        color: EmbedColor.Success,
+      }),
+    ],
+  });
+}
+
+async function removePlayerNote(
+  interaction: ChatInputCommandInteraction,
+  resolved: ResolvedNotes,
+): Promise<void> {
+  const index = interaction.options.getInteger("index", true);
+  const uuid = resolved.uuid;
+  const removed =
+    uuid !== "" &&
+    (await updateNotesStore((current) => removeNote(current, uuid, index)));
+  if (!removed) {
+    throw new Error(t("note.badIndex", { player: resolved.name }));
+  }
+
+  await auditAdminAction(interaction, {
+    action: "note remove",
+    detail: `${resolved.name}: #${index}`,
+  });
+
+  await interaction.editReply({
+    embeds: [
+      createEmbed({
+        title: t("note.removedTitle"),
+        description: t("note.removed", {
+          index,
+          player: resolved.name,
+        }),
+        color: EmbedColor.Success,
+      }),
+    ],
+  });
+}
+
+async function listPlayerNotes(
+  interaction: ChatInputCommandInteraction,
+  resolved: ResolvedNotes,
+): Promise<void> {
+  const notes = resolved.entry?.notes ?? [];
+  if (notes.length === 0) {
+    throw new Error(t("note.none", { player: resolved.name }));
+  }
+  const lines = notes.map(
+    (n, i) => `**${i + 1}.** [${n.createdAt}] ${n.author}: ${n.text}`,
+  );
+  await interaction.editReply({
+    embeds: [
+      createEmbed({
+        title: t("note.listTitle", { player: resolved.name }),
+        description: `${lines.join("\n")}\n\n${t("note.listCount", {
+          count: notes.length,
+          max: MAX_NOTES_PER_PLAYER,
+        })}`,
+      }),
+    ],
+  });
+}
+
 export const execute = withErrorHandling(
   requireServerAdmin(async (interaction) => {
     const sub = interaction.options.getSubcommand();
@@ -139,93 +242,9 @@ export const execute = withErrorHandling(
     const store = await loadNotesStore();
     const resolved = await resolveNotes(interaction, playerName, store);
 
-    if (sub === "add") {
-      if (!resolved.uuid) {
-        throw new Error(t("note.unknownPlayer", { player: playerName }));
-      }
-      const text = interaction.options
-        .getString("text", true)
-        .trim()
-        .slice(0, MAX_NOTE_LENGTH);
-      if (!text) throw new Error(t("note.emptyText"));
-
-      // Written against the current store: resolveNotes awaited a name lookup.
-      const uuid = resolved.uuid;
-      await updateNotesStore((current) =>
-        addNote(current, uuid, resolved.name, {
-          text,
-          author: interaction.user.tag,
-          authorId: interaction.user.id,
-          createdAt: formatDatetime(),
-        }),
-      );
-
-      await auditAdminAction(interaction, {
-        action: "note add",
-        detail: `${resolved.name}: ${text.slice(0, 80)}`,
-      });
-
-      await interaction.editReply({
-        embeds: [
-          createEmbed({
-            title: t("note.addedTitle"),
-            description: t("note.added", { player: resolved.name }),
-            color: EmbedColor.Success,
-          }),
-        ],
-      });
-      return;
-    }
-
-    if (sub === "remove") {
-      const index = interaction.options.getInteger("index", true);
-      const uuid = resolved.uuid;
-      const removed =
-        uuid !== "" &&
-        (await updateNotesStore((current) => removeNote(current, uuid, index)));
-      if (!removed) {
-        throw new Error(t("note.badIndex", { player: resolved.name }));
-      }
-
-      await auditAdminAction(interaction, {
-        action: "note remove",
-        detail: `${resolved.name}: #${index}`,
-      });
-
-      await interaction.editReply({
-        embeds: [
-          createEmbed({
-            title: t("note.removedTitle"),
-            description: t("note.removed", {
-              index,
-              player: resolved.name,
-            }),
-            color: EmbedColor.Success,
-          }),
-        ],
-      });
-      return;
-    }
-
-    // list
-    const notes = resolved.entry?.notes ?? [];
-    if (notes.length === 0) {
-      throw new Error(t("note.none", { player: resolved.name }));
-    }
-    const lines = notes.map(
-      (n, i) => `**${i + 1}.** [${n.createdAt}] ${n.author}: ${n.text}`,
-    );
-    await interaction.editReply({
-      embeds: [
-        createEmbed({
-          title: t("note.listTitle", { player: resolved.name }),
-          description: `${lines.join("\n")}\n\n${t("note.listCount", {
-            count: notes.length,
-            max: MAX_NOTES_PER_PLAYER,
-          })}`,
-        }),
-      ],
-    });
+    if (sub === "add") return addPlayerNote(interaction, resolved, playerName);
+    if (sub === "remove") return removePlayerNote(interaction, resolved);
+    return listPlayerNotes(interaction, resolved);
   }),
   { ephemeral: true },
 );
