@@ -8,7 +8,7 @@
  * and the restart are not reported as an outage.
  */
 import type { Client, EmbedBuilder, Message } from "discord.js";
-import { t, runWithGuildLocale } from "@mcbot/core/utils/i18n.js";
+import { runWithGuildLocale } from "@mcbot/core/utils/i18n.js";
 import { log } from "@mcbot/core/utils/logger.js";
 import { errMsg } from "@mcbot/core/utils/error.js";
 import {
@@ -17,20 +17,9 @@ import {
 } from "@mcbot/core/utils/server/serverAccess.js";
 import type { ServerInstance } from "@mcbot/core/utils/server/server.js";
 import type { UpgradeJob } from "@mcbot/schema/wire/index.js";
-import { EmbedCategory } from "@mcbot/schema/embedCategories.js";
+import { MS } from "@mcbot/schema";
 import type { GuildConfigSource } from "../../../utils/guild/guildConfigs.js";
-import { createEmbed } from "../../../utils/embeds/embedUtils.js";
-import { EmbedColor, embedColorFor } from "../../../utils/embeds/embedColors.js";
-import { progressBar } from "../../../utils/embeds/gameDisplay.js";
-import {
-  formatBytes,
-  phaseRows,
-  isJobPhase,
-  isJobFailureReason,
-  UPGRADE_PHASES,
-  PRUNE_PHASES,
-  MS,
-} from "@mcbot/schema";
+import { renderUpgrade } from "./upgradeEmbed.js";
 import { holdAlerts } from "./downtimeMonitor.js";
 import { fetchSendable, guildTargets } from "../notifyGuilds.js";
 import { isChannelGone, isUnknownMessage } from "../discordErrors.js";
@@ -43,97 +32,7 @@ const ALERT_HOLD_MS = 10 * MS.minute;
 /** A job that finished longer ago than this is history, not news. */
 const FRESH_RESULT_SECONDS = 10 * 60;
 
-/** The latest status of each top-level phase, in the order they first appeared. */
-export const phaseViews = phaseRows;
-
-function statusIcon(status: string): string {
-  if (status === "done") return "✅";
-  if (status === "error") return "❌";
-  return "⏳";
-}
-
-function phaseName(phase: string): string {
-  return isJobPhase(phase) ? t(`upgrade.phase.${phase}`) : phase;
-}
-
-function resultLines(job: UpgradeJob): string[] {
-  const r = job.result;
-  if (!r) return [t("upgrade.interrupted")];
-  const lines: string[] = [];
-  if (r.ok) {
-    const disabled = r.disabled ?? [];
-    lines.push(
-      disabled.length > 0
-        ? t("upgrade.resultDisabled", { mods: disabled.join(", ") })
-        : t("upgrade.resultClean"),
-    );
-    const kept = r.keptOnOldBuild ?? [];
-    if (kept.length > 0) lines.push(t("upgrade.keptOld", { mods: kept.join(", ") }));
-  } else if (r.rolledBack) {
-    lines.push(
-      r.previousVersionRunning === false ? t("upgrade.rolledBackDown") : t("upgrade.rolledBack"),
-    );
-  } else if (r.reason === "rollback_failed") {
-    lines.push(t("upgrade.rollbackFailed"));
-  } else {
-    const reason = isJobFailureReason(r.reason) ? t(`upgrade.reason.${r.reason}`) : t("upgrade.reason.other");
-    lines.push(t("upgrade.failedBefore", { reason }));
-  }
-  if (typeof r.prunedChunks === "number") {
-    lines.push(
-      t("upgrade.pruned", { chunks: r.prunedChunks, size: formatBytes(r.bytesFreed ?? 0) }),
-    );
-  }
-  if (typeof r.archive === "string") lines.push(t("upgrade.archive", { file: r.archive }));
-  return lines;
-}
-
-/** The embed for one job as it stands. Built inside the guild's locale context. */
-export function renderUpgrade(serverId: string, job: UpgradeJob): EmbedBuilder {
-  const version = job.mcVersion || job.result?.target || "?";
-  const views = phaseViews(job.events);
-  const prune = job.kind === "prune";
-  const steps = prune ? PRUNE_PHASES : UPGRADE_PHASES;
-  const doneCount = steps.filter((p) =>
-    views.some((v) => v.phase === p && v.status === "done"),
-  ).length;
-
-  const lines = views.map(
-    (v) =>
-      `${statusIcon(v.status)} ${phaseName(v.phase)}${v.status === "running" && v.msg ? `: ${v.msg}` : ""}`,
-  );
-
-  const finished = job.state !== "running";
-  const ok = job.result?.ok === true;
-  const clean = ok && (job.result?.disabled ?? []).length === 0;
-
-  const base = prune ? "prune" : "upgrade";
-  let titleKey = `${base}.title`;
-  let color: number = embedColorFor(EmbedCategory.Server);
-  if (finished) {
-    if (ok) {
-      titleKey = `${base}.titleDone`;
-      color = clean ? embedColorFor(EmbedCategory.Recovery) : EmbedColor.Warning;
-    } else {
-      titleKey = job.result?.rolledBack ? `${base}.titleRolledBack` : `${base}.titleFailed`;
-      color = EmbedColor.Error;
-    }
-  }
-
-  const body = [
-    ...lines,
-    ...(finished ? ["", ...resultLines(job)] : []),
-    ...(finished ? [] : ["", `${progressBar(doneCount, steps.length, 10)} ${doneCount}/${steps.length}`]),
-  ].join("\n");
-
-  return createEmbed({
-    title: t(titleKey, { server: serverId, version }),
-    description: body,
-    category: EmbedCategory.Server,
-    color,
-    timestamp: true,
-  });
-}
+export { phaseViews, renderUpgrade } from "./upgradeEmbed.js";
 
 interface Tracked {
   jobId: string;
@@ -167,6 +66,104 @@ const realDeps: UpgradeMonitorDeps = {
   now: () => Date.now(),
 };
 
+/** One guild's live message: edited while it exists, posted (again) otherwise. */
+async function upsertMessage(
+  client: Client,
+  channelId: string,
+  guildId: string,
+  embed: EmbedBuilder,
+  track: Tracked,
+): Promise<void> {
+  const existing = track.messages.get(guildId);
+  if (existing) {
+    try {
+      await existing.edit({ embeds: [embed] });
+      return;
+    } catch (err) {
+      // A deleted message is posted again; any other failure is not
+      // evidence the message is gone.
+      if (!isUnknownMessage(err) && !isChannelGone(err)) throw err;
+      track.messages.delete(guildId);
+    }
+  }
+  const channel = await fetchSendable(client, channelId);
+  if (!channel) return;
+  track.messages.set(guildId, await channel.send({ embeds: [embed] }));
+}
+
+async function publish(
+  client: Client,
+  guildConfigs: GuildConfigSource,
+  serverId: string,
+  job: UpgradeJob,
+  track: Tracked,
+): Promise<void> {
+  const targets = guildTargets(guildConfigs, (gcfg) => gcfg.downtimeAlerts, serverId);
+  for (const { guildId, target } of targets) {
+    await runWithGuildLocale(guildId, async () => {
+      const embed = renderUpgrade(serverId, job);
+      try {
+        await upsertMessage(client, target.channelId, guildId, embed, track);
+      } catch (err) {
+        log.warn("upgrade", `Could not post the upgrade for ${serverId}: ${errMsg(err)}`);
+      }
+    });
+  }
+}
+
+/** The server's current job, null when it has none, undefined when it cannot be asked. */
+async function readJob(
+  deps: UpgradeMonitorDeps,
+  server: ServerInstance,
+): Promise<UpgradeJob | null | undefined> {
+  if (!server.config.apiUrl) return undefined;
+  try {
+    if (!(await deps.supportsUpgrade(server.config))) return undefined;
+    return await deps.getCurrentUpgrade(server.config, 0);
+  } catch {
+    return undefined; // unreachable wrapper: the downtime monitor says so
+  }
+}
+
+function jobKey(job: UpgradeJob): string {
+  const lastSeq = job.events.length > 0 ? job.events[job.events.length - 1]!.seq : 0;
+  return `${job.jobId}:${job.state}:${lastSeq}:${job.result ? "r" : ""}`;
+}
+
+/** Finished long before anybody here saw it: history, not news. */
+function isOldResult(job: UpgradeJob, now: number): boolean {
+  const lastTs = job.events.length > 0 ? job.events[job.events.length - 1]!.ts : 0;
+  const fresh = now / MS.second - lastTs < FRESH_RESULT_SECONDS;
+  return job.state !== "running" && !fresh;
+}
+
+/** Posts a job's news: a change to a tracked one, or one nobody here has seen. */
+async function followJob(
+  tracked: Map<string, Tracked>,
+  serverId: string,
+  job: UpgradeJob,
+  now: () => number,
+  post: (track: Tracked) => Promise<void>,
+): Promise<void> {
+  const known = tracked.get(serverId);
+  const key = jobKey(job);
+  const finished = job.state !== "running";
+
+  if (known && known.jobId === job.jobId) {
+    if (known.key === key) return;
+    known.key = key;
+    known.finished = finished;
+    await post(known);
+    return;
+  }
+
+  // A job nobody here has seen. A running one is news; a finished one only
+  // if it ended moments ago (the bot restarted mid-upgrade).
+  const track: Tracked = { jobId: job.jobId, key, messages: new Map(), finished };
+  tracked.set(serverId, track);
+  if (!isOldResult(job, now())) await post(track);
+}
+
 export function createUpgradeMonitor(
   client: Client,
   guildConfigs: GuildConfigSource,
@@ -180,83 +177,17 @@ export function createUpgradeMonitor(
     },
   });
 
-  async function supported(server: ServerInstance): Promise<boolean> {
-    try {
-      return await deps.supportsUpgrade(server.config);
-    } catch {
-      return false;
-    }
-  }
-
-  async function publish(serverId: string, job: UpgradeJob, track: Tracked): Promise<void> {
-    const targets = guildTargets(guildConfigs, (gcfg) => gcfg.downtimeAlerts, serverId);
-    for (const { guildId, target } of targets) {
-      await runWithGuildLocale(guildId, async () => {
-        const embed = renderUpgrade(serverId, job);
-        try {
-          const existing = track.messages.get(guildId);
-          if (existing) {
-            try {
-              await existing.edit({ embeds: [embed] });
-              return;
-            } catch (err) {
-              // A deleted message is posted again; any other failure is not
-              // evidence the message is gone.
-              if (!isUnknownMessage(err) && !isChannelGone(err)) throw err;
-              track.messages.delete(guildId);
-            }
-          }
-          const channel = await fetchSendable(client, target.channelId);
-          if (!channel) return;
-          track.messages.set(guildId, await channel.send({ embeds: [embed] }));
-        } catch (err) {
-          log.warn("upgrade", `Could not post the upgrade for ${serverId}: ${errMsg(err)}`);
-        }
-      });
-    }
-  }
-
   async function checkServer(server: ServerInstance): Promise<void> {
-    if (!server.config.apiUrl || !(await supported(server))) return;
-
-    let job: UpgradeJob | null;
-    try {
-      job = await deps.getCurrentUpgrade(server.config, 0);
-    } catch {
-      return; // unreachable wrapper: the downtime monitor says so
-    }
+    const job = await readJob(deps, server);
+    if (job === undefined) return;
     if (!job) {
       tracked.delete(server.id);
       return;
     }
-
     if (job.state === "running") deps.holdAlerts(server.id, ALERT_HOLD_MS);
-
-    const known = tracked.get(server.id);
-    const lastSeq = job.events.length > 0 ? job.events[job.events.length - 1]!.seq : 0;
-    const key = `${job.jobId}:${job.state}:${lastSeq}:${job.result ? "r" : ""}`;
-
-    if (known && known.jobId === job.jobId) {
-      if (known.key === key) return;
-      known.key = key;
-      known.finished = job.state !== "running";
-      await publish(server.id, job, known);
-      return;
-    }
-
-    // A job nobody here has seen. A running one is news; a finished one only
-    // if it ended moments ago (the bot restarted mid-upgrade), not history.
-    const lastTs = job.events.length > 0 ? job.events[job.events.length - 1]!.ts : 0;
-    const fresh = deps.now() / MS.second - lastTs < FRESH_RESULT_SECONDS;
-    const alreadyDone = job.state !== "running" && !fresh;
-    const track: Tracked = {
-      jobId: job.jobId,
-      key,
-      messages: new Map(),
-      finished: job.state !== "running",
-    };
-    tracked.set(server.id, track);
-    if (!alreadyDone) await publish(server.id, job, track);
+    await followJob(tracked, server.id, job, deps.now, (track) =>
+      publish(client, guildConfigs, server.id, job, track),
+    );
   }
 
   async function tick(servers: readonly ServerInstance[]): Promise<void> {

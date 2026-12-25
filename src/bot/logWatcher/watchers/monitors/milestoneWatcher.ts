@@ -66,59 +66,102 @@ interface Recorded {
   value: number;
 }
 
-async function runPass(client: Client): Promise<void> {
-  const config = loadConfig();
-  const milestones = config.milestones ?? {};
-  const statKeys = Object.keys(milestones).filter(
-    (k) => LEADERBOARD_STATS[k] && (milestones[k]?.length ?? 0) > 0,
+interface Seeded {
+  serverId: string;
+  statKey: string;
+}
+
+interface ServerStats {
+  allStats: Awaited<ReturnType<typeof loadAllStats>>;
+  names: Record<string, string>;
+}
+
+/** Stats and player names of one server, or null when there is nothing to judge. */
+async function loadServerStats(
+  server: ReturnType<typeof getAllInstances>[number],
+): Promise<ServerStats | null> {
+  try {
+    const allStats = await loadAllStats(server);
+    const players = await loadKnownPlayers(server);
+    const names = Object.fromEntries(players.map((p) => [p.uuid, p.name]));
+    // An empty map means the stats were unreadable, not that nobody has
+    // played: seeding from it would later announce every veteran's history.
+    return Object.keys(allStats).length === 0 ? null : { allStats, names };
+  } catch (err) {
+    log.warn("milestones", `Stats unavailable for ${server.id}: ${errMsg(err)}`);
+    return null;
+  }
+}
+
+/** Players who reached a threshold higher than the one on record. */
+function newCrossings(
+  { allStats, names }: ServerStats,
+  statKey: string,
+  thresholds: number[],
+  known: Record<string, number>,
+): Array<{ uuid: string; name: string; value: number }> {
+  const def = LEADERBOARD_STATS[statKey]!;
+  const crossings: Array<{ uuid: string; name: string; value: number }> = [];
+  for (const [uuid, statsFile] of Object.entries(allStats)) {
+    const name = names[uuid];
+    if (!name) continue;
+    const crossed = highestCrossed(thresholds, def.extract(flattenStats(statsFile)));
+    if (crossed === null) continue;
+    if (crossed <= (known[uuid] ?? 0)) continue;
+    crossings.push({ uuid, name, value: crossed });
+  }
+  return crossings;
+}
+
+function persist(recorded: Recorded[], seeded: Seeded[]): void {
+  if (recorded.length === 0 && seeded.length === 0) return;
+  updateMilestoneState((current) => {
+    for (const { serverId, statKey, uuid, value } of recorded) {
+      const serverState = (current.servers[serverId] ??= {});
+      (serverState[statKey] ??= {})[uuid] = value;
+    }
+    for (const { serverId, statKey } of seeded) {
+      (current.seeded[serverId] ??= {})[statKey] = true;
+    }
+  });
+}
+
+/** The known stats that have at least one configured threshold. */
+function configuredStats(): Array<[string, number[]]> {
+  return Object.entries(loadConfig().milestones ?? {}).filter(
+    ([key, thresholds]) => LEADERBOARD_STATS[key] && (thresholds?.length ?? 0) > 0,
   );
-  if (statKeys.length === 0) return;
+}
+
+async function runPass(client: Client): Promise<void> {
+  const milestones = configuredStats();
+  if (milestones.length === 0) return;
 
   const state = loadMilestoneState();
   const recorded: Recorded[] = [];
-  const seeded: Array<{ serverId: string; statKey: string }> = [];
+  const seeded: Seeded[] = [];
   let announced = 0;
 
   for (const server of getAllInstances()) {
-    let allStats: Awaited<ReturnType<typeof loadAllStats>>;
-    let names: Record<string, string>;
-    try {
-      allStats = await loadAllStats(server);
-      const players = await loadKnownPlayers(server);
-      names = Object.fromEntries(players.map((p) => [p.uuid, p.name]));
-    } catch (err) {
-      log.warn("milestones", `Stats unavailable for ${server.id}: ${errMsg(err)}`);
-      continue;
-    }
+    const stats = await loadServerStats(server);
+    if (!stats) continue;
 
-    // An empty map means the stats were unreadable, not that nobody has
-    // played: seeding from it would later announce every veteran's history.
-    if (Object.keys(allStats).length === 0) continue;
-
-    for (const statKey of statKeys) {
+    for (const [statKey, thresholds] of milestones) {
       const def = LEADERBOARD_STATS[statKey]!;
-      const thresholds = milestones[statKey]!;
       const known = state.servers[server.id]?.[statKey] ?? {};
       const seeding = state.seeded[server.id]?.[statKey] !== true;
 
-      for (const [uuid, statsFile] of Object.entries(allStats)) {
-        const name = names[uuid];
-        if (!name) continue;
-        const value = def.extract(flattenStats(statsFile));
-        const crossed = highestCrossed(thresholds, value);
-        if (crossed === null) continue;
-        if (crossed <= (known[uuid] ?? 0)) continue;
-
+      for (const { uuid, name, value } of newCrossings(stats, statKey, thresholds, known)) {
         if (seeding) {
-          recorded.push({ serverId: server.id, statKey, uuid, value: crossed });
+          recorded.push({ serverId: server.id, statKey, uuid, value });
           continue; // first pass: record silently
         }
 
         // Left unrecorded past the cap, so the next pass announces it.
         if (announced >= MAX_ANNOUNCEMENTS_PER_PASS) continue;
         announced += 1;
-        recorded.push({ serverId: server.id, statKey, uuid, value: crossed });
-        await announce(client, server.id, name, def.label, def.format(crossed));
+        recorded.push({ serverId: server.id, statKey, uuid, value });
+        await announce(client, server.id, name, def.label, def.format(value));
       }
 
       if (seeding) {
@@ -131,16 +174,7 @@ async function runPass(client: Client): Promise<void> {
     }
   }
 
-  if (recorded.length === 0 && seeded.length === 0) return;
-  updateMilestoneState((current) => {
-    for (const { serverId, statKey, uuid, value } of recorded) {
-      const serverState = (current.servers[serverId] ??= {});
-      (serverState[statKey] ??= {})[uuid] = value;
-    }
-    for (const { serverId, statKey } of seeded) {
-      (current.seeded[serverId] ??= {})[statKey] = true;
-    }
-  });
+  persist(recorded, seeded);
 }
 
 async function announce(

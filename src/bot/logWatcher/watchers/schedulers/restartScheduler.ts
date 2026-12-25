@@ -26,7 +26,10 @@ import { EmbedCategory } from "@mcbot/schema/embedCategories.js";
 import { scheduleTimeZone } from "@mcbot/core/utils/config/timezones.js";
 import { type Client } from "discord.js";
 import { loadConfig } from "@mcbot/core/config.js";
-import { getServerInstance } from "@mcbot/core/utils/server/server.js";
+import {
+  getServerInstance,
+  type ServerInstance,
+} from "@mcbot/core/utils/server/server.js";
 import { runScript } from "@mcbot/core/utils/server/serverAccess.js";
 import { recordAdminAction } from "@mcbot/core/utils/stores/adminAudit.js";
 import {
@@ -121,13 +124,54 @@ async function announceWarning(
   });
 }
 
+async function runRestartScript(
+  server: ServerInstance,
+  serverId: string,
+): Promise<boolean> {
+  try {
+    const result = await runScript(server.config, "restart");
+    const ok = result.exitCode === 0;
+    if (!ok) {
+      log.error(
+        "schedule",
+        `${serverId}: restart script exited ${result.exitCode}: ${result.stderr.slice(0, 300)}`,
+      );
+    }
+    return ok;
+  } catch (err) {
+    log.error("schedule", `${serverId}: scheduled restart failed: ${errMsg(err)}`);
+    return false;
+  }
+}
+
+async function announceOutcome(
+  client: Client,
+  serverId: string,
+  ok: boolean,
+): Promise<void> {
+  await broadcastNotification(client, loadConfig().guilds, {
+    serverId,
+    event: "scheduledRestart",
+    buildEmbed: () =>
+      createEmbed({
+        title: ok
+          ? t("schedule.doneTitle", { server: serverId })
+          : t("restart.failedTitle", { server: serverId }),
+        description: ok
+          ? t("schedule.done", { server: serverId })
+          : t("restart.failed", { server: serverId }),
+        category: ok ? EmbedCategory.Recovery : EmbedCategory.Error,
+      }),
+    logTag: "schedule",
+  });
+}
+
 async function performRestart(
   client: Client,
   serverId: string,
 ): Promise<void> {
   const server = getServerInstance(serverId);
   if (!server) return;
-  let ok = false;
 
   if (server.capabilities && !server.capabilities.scripts.restart) {
     log.warn(
@@ -146,34 +190,51 @@ async function performRestart(
     byId: "scheduler",
   });
 
-  try {
-    const result = await runScript(server.config, "restart");
-    ok = result.exitCode === 0;
-    if (!ok) {
-      log.error(
-        "schedule",
-        `${serverId}: restart script exited ${result.exitCode}: ${result.stderr.slice(0, 300)}`,
-      );
-    }
-  } catch (err) {
-    log.error("schedule", `${serverId}: scheduled restart failed: ${errMsg(err)}`);
-  }
+  const ok = await runRestartScript(server, serverId);
+  await announceOutcome(client, serverId, ok);
+}
 
-  await broadcastNotification(client, loadConfig().guilds, {
-    serverId,
-    event: "scheduledRestart",
-    buildEmbed: () =>
-      createEmbed({
-        title: ok
-          ? t("schedule.doneTitle", { server: serverId })
-          : t("restart.failedTitle", { server: serverId }),
-        description: ok
-          ? t("schedule.done", { server: serverId })
-          : t("restart.failed", { server: serverId }),
-        category: ok ? EmbedCategory.Recovery : EmbedCategory.Error,
-      }),
-    logTag: "schedule",
-  });
+/** One timer per countdown warning that is still in the future. */
+function armWarnings(
+  client: Client,
+  serverId: string,
+  runAt: number,
+  warnMinutes: number[],
+): ReturnType<typeof setTimeout>[] {
+  const chain: ReturnType<typeof setTimeout>[] = [];
+  for (const minutes of warnMinutes) {
+    const warnAt = runAt - minutes * MS.minute;
+    if (warnAt <= Date.now()) continue;
+    chain.push(
+      setTimeout(() => {
+        announceWarning(client, serverId, minutes, runAt).catch(
+          (err: unknown) => {
+            log.warn("schedule", `${serverId}: warning failed: ${errMsg(err)}`);
+          },
+        );
+      }, warnAt - Date.now()),
+    );
+  }
+  return chain;
+}
+
+function armRestart(
+  client: Client,
+  serverId: string,
+  runAt: number,
+): ReturnType<typeof setTimeout> {
+  return setTimeout(() => {
+    performRestart(client, serverId)
+      .catch((err: unknown) => {
+        log.error("schedule", `${serverId}: restart run failed: ${errMsg(err)}`);
+      })
+      .finally(() => {
+        // Re-read the schedule: it may have been edited or removed while
+        // this timer was pending.
+        const current = loadConfig().schedules?.[serverId]?.restart;
+        if (current) armServer(client, serverId, current);
+      });
+  }, runAt - Date.now());
 }
 
 function armServer(
@@ -195,39 +256,12 @@ function armServer(
     return;
   }
 
-  const chain: ReturnType<typeof setTimeout>[] = [];
   const warnMinutes = (schedule.warnMinutes ?? DEFAULT_WARN_MINUTES)
     .filter((m) => Number.isFinite(m) && m > 0)
     .sort((a, b) => b - a);
 
-  for (const minutes of warnMinutes) {
-    const warnAt = runAt - minutes * MS.minute;
-    if (warnAt <= Date.now()) continue;
-    chain.push(
-      setTimeout(() => {
-        announceWarning(client, serverId, minutes, runAt).catch(
-          (err: unknown) => {
-            log.warn("schedule", `${serverId}: warning failed: ${errMsg(err)}`);
-          },
-        );
-      }, warnAt - Date.now()),
-    );
-  }
-
-  chain.push(
-    setTimeout(() => {
-      performRestart(client, serverId)
-        .catch((err: unknown) => {
-          log.error("schedule", `${serverId}: restart run failed: ${errMsg(err)}`);
-        })
-        .finally(() => {
-          // Re-read the schedule: it may have been edited or removed while
-          // this timer was pending.
-          const current = loadConfig().schedules?.[serverId]?.restart;
-          if (current) armServer(client, serverId, current);
-        });
-    }, runAt - Date.now()),
-  );
+  const chain = armWarnings(client, serverId, runAt, warnMinutes);
+  chain.push(armRestart(client, serverId, runAt));
 
   timers.set(serverId, chain);
   log.info(
