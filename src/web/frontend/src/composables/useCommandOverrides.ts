@@ -13,6 +13,14 @@ import type { CommandsEditor } from "./useCommandsDocument";
 
 type Flag = "enabled" | "adminOnly";
 
+/** Set or clear one flag of a command; "inherit" clears it. */
+function writeFlag(block: OverrideMap, name: string, field: Flag, raw: string): void {
+  const entry = (block[name] ??= {});
+  if (raw === "inherit") delete entry[field];
+  else entry[field] = raw === "true";
+  if (Object.keys(entry).length === 0) delete block[name];
+}
+
 export function useCommandOverrides(editor: CommandsEditor, scope: Ref<string>) {
   const currentBlock = (): OverrideMap => readBlock(editor.draft.value, scope.value);
   const blockForWrite = (): OverrideMap => writeBlock(editor.draft.value, scope.value);
@@ -27,10 +35,7 @@ export function useCommandOverrides(editor: CommandsEditor, scope: Ref<string>) 
   function setField(name: string, field: Flag, raw: string): void {
     if (raw === "inherit" && currentBlock()[name]?.[field] === undefined) return;
     const block = blockForWrite();
-    const entry = (block[name] ??= {});
-    if (raw === "inherit") delete entry[field];
-    else entry[field] = raw === "true";
-    if (Object.keys(entry).length === 0) delete block[name];
+    writeFlag(block, name, field, raw);
     dropIfEmpty(block);
   }
 
