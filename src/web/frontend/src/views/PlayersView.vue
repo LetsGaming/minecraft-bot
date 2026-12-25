@@ -618,19 +618,12 @@ watch(
 );
 </script>
 
+<style scoped src="../styles/linkButton.css"></style>
+<style scoped src="../styles/panel.css"></style>
+
 <style scoped>
 .players-view { min-width: 0; }
-.panel {
-  min-width: 0;
-  padding: var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-surface);
-  background: var(--surface-nav);
-}
-.panel h2 { margin: 0 0 var(--space-3); font-size: var(--text-lg); font-weight: 600; }
 .sub { margin: var(--space-4) 0 var(--space-2); font-size: var(--text-base); font-weight: 600; }
-.h-meta { margin-left: var(--space-2); color: var(--text-dim); font-size: var(--text-sm); font-weight: 400; }
-.section-note { margin-top: var(--space-3); }
 .dim { font-size: var(--text-sm); }
 
 .toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3) var(--space-4); }
@@ -640,19 +633,6 @@ watch(
 .ctl-label { color: var(--text-dim); font-size: var(--text-sm); }
 .search { width: 100%; }
 
-.link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
-  cursor: pointer;
-  text-align: start;
-}
-.link-btn:hover { text-decoration: underline; }
 .pager-row { margin-top: var(--space-3); }
 
 .identity { display: flex; align-items: center; gap: var(--space-4); }

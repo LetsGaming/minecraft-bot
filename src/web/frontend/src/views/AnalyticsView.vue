@@ -532,21 +532,13 @@ export default defineComponent({
 });
 </script>
 
+<style scoped src="../styles/panel.css"></style>
+
 <style scoped>
 .analytics-view { min-width: 0; }
 .scope-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .ctl-label { color: var(--text-dim); font-size: var(--text-sm); }
-.h-meta { margin-left: var(--space-2); color: var(--text-dim); font-size: var(--text-sm); font-weight: 400; }
 
-.panel {
-  min-width: 0;
-  padding: var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-surface);
-  background: var(--surface-nav);
-}
-.panel h2 { margin: 0 0 var(--space-3); font-size: var(--text-lg); font-weight: 600; }
-.section-note { margin-top: var(--space-3); }
 .dim { font-size: var(--text-sm); }
 
 .uptime-row { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-6); }

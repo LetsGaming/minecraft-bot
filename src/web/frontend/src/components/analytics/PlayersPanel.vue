@@ -176,6 +176,8 @@ watch(
 );
 </script>
 
+<style scoped src="../../styles/linkButton.css"></style>
+
 <style scoped>
 .panel {
   min-width: 0;
@@ -191,19 +193,6 @@ watch(
 .section-note { margin-top: var(--space-3); }
 .dim { font-size: var(--text-sm); }
 .more { margin-top: var(--space-2); }
-.link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
-  cursor: pointer;
-  text-align: start;
-}
-.link-btn:hover { text-decoration: underline; }
 @media (pointer: coarse), (max-width: 760px) {
   .controls :deep(.p-togglebutton) { min-height: var(--touch-min); }
 }

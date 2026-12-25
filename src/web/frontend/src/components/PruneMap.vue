@@ -36,6 +36,7 @@ import { REGION_CHUNKS } from "@mcbot/schema";
 import type { PruneZone } from "@mcbot/schema/wire/index.js";
 import { createTileStore } from "../composables/pruneTiles";
 import { CELL, type DecodedMap, type DecodedRegion } from "../composables/usePrune";
+import { CELL_LABEL } from "../utils/pruneCellLabels";
 import {
   fitBounds,
   regionBoundsToChunks,
@@ -381,23 +382,12 @@ const {
 
 // ── Hover text ────────────────────────────────────────────────────────────
 
-const CELL_LABEL: Record<number, string> = {
-  [CELL.DELETE]: "prune.cell.delete",
-  [CELL.ACTIVE]: "prune.cell.active",
-  [CELL.PROTECTED]: "prune.cell.protected",
-  [CELL.BUFFER]: "prune.cell.buffer",
-  [CELL.UNREADABLE]: "prune.cell.unreadable",
-  [CELL.UNCERTAIN]: "prune.cell.uncertain",
-  [CELL.MANUAL_SOFT]: "prune.cell.manualSoft",
-  [CELL.MANUAL_HARD]: "prune.cell.manualHard",
-};
-
 const hoverText = computed(() => {
   const h = hover.value;
   if (!h) return t("prune.map.hint");
   const where = t("prune.map.chunk", { x: h.cx, z: h.cz, bx: h.cx * 16, bz: h.cz * 16 });
   if (h.cell === CELL.EMPTY) return `${where}: ${t("prune.cell.empty")}`;
-  const parts = [t(CELL_LABEL[h.cell] as never)];
+  const parts = [t(CELL_LABEL[h.cell]!)];
   if (h.heat > 0) parts.push(t("prune.map.used", { minutes: formatNumber(heatMinutes(h.heat)) }));
   if (h.selected) parts.push(t("prune.map.selected"));
   return `${where}: ${parts.join(", ")}`;

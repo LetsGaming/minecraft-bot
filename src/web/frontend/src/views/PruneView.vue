@@ -443,6 +443,7 @@ import Slider from "primevue/slider";
 import { formatBytes } from "@mcbot/schema";
 import { apiBlob } from "../api";
 import { CELL, usePrune, usePruneApi } from "../composables/usePrune";
+import { CELL_LABEL } from "../utils/pruneCellLabels";
 import { SelectionModel } from "../composables/pruneSelection";
 import { useServerUpgrade, useUpgradeApi } from "../composables/useServerUpgrade";
 import { useConfirmAction } from "../composables/useConfirmAction";
@@ -590,17 +591,6 @@ const structureNames = computed(() => {
   return [...new Set([...(info.structureStarts ?? []), ...(info.structureReferences ?? [])])].map((n) => n.replace("minecraft:", ""));
 });
 
-const INSPECT_CLASS: Record<number, MessageKey> = {
-  [CELL.DELETE]: "prune.cell.delete",
-  [CELL.ACTIVE]: "prune.cell.active",
-  [CELL.PROTECTED]: "prune.cell.protected",
-  [CELL.BUFFER]: "prune.cell.buffer",
-  [CELL.UNREADABLE]: "prune.cell.unreadable",
-  [CELL.UNCERTAIN]: "prune.cell.uncertain",
-  [CELL.MANUAL_SOFT]: "prune.cell.manualSoft",
-  [CELL.MANUAL_HARD]: "prune.cell.manualHard",
-};
-
 /** The cell grid of each region of the current map, by region key. */
 const mapCells = computed(
   () => new Map((currentMap.value?.regions ?? []).map((r) => [regionKey(r.rx, r.rz), r.cell] as const)),
@@ -612,7 +602,7 @@ const inspectedClass = computed(() => {
   const map = currentMap.value;
   if (!open || !map) return "";
   const cell = mapCells.value.get(regionKey(regionOf(open.cx), regionOf(open.cz)))?.[slotOf(open.cx, open.cz)];
-  return cell ? t(INSPECT_CLASS[cell] ?? "prune.cell.empty") : "";
+  return cell ? t(CELL_LABEL[cell] ?? "prune.cell.empty") : "";
 });
 
 function protectionText(p: { kind: string; name?: string }): string {

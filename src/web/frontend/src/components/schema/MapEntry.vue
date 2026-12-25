@@ -40,8 +40,8 @@ import {
   SchemaRefsKey,
 } from "../../composables/useSchemaRefs.js";
 import { SchemaFormKey } from "../../composables/useSchemaForm.js";
-import { classifyField, type JsonSchemaNode, type Definitions } from "./schemaField.js";
-import { anyValueProp } from "./anyValueProp.js";
+import { classifyField, type JsonSchemaNode } from "./schemaField.js";
+import { nodeProps } from "./groupField.js";
 import { t } from "../../i18n.js";
 
 /**
@@ -71,14 +71,7 @@ export default defineComponent({
     mapName: { type: String, required: true },
     entryKey: { type: String, required: true },
     valueSchema: { type: Object as PropType<JsonSchemaNode>, required: true },
-    definitions: {
-      type: Object as PropType<Definitions>,
-      required: false,
-      default: undefined,
-    },
-    modelValue: anyValueProp,
-    path: { type: Array as PropType<string[]>, required: false, default: () => [] },
-    keyPath: { type: Array as PropType<string[]>, required: false, default: () => [] },
+    ...nodeProps,
   },
   emits: ["update:model-value", "remove"],
   setup(props) {
