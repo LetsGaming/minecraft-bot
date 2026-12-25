@@ -1,0 +1,18 @@
+{
+  "path": [
+    "src"
+  ],
+  "pattern": "**/*.{ts,vue}",
+  "ignore": [
+    "**/dist/**",
+    "**/node_modules/**",
+    "src/schema/wire/types.ts",
+    "src/schema/minecraftItems.ts",
+    "src/core/locales/**",
+    "src/web/frontend/src/locales/**"
+  ],
+  "minLines": 10,
+  "minTokens": 70,
+  "gitignore": true,
+  "absolute": false
+}
