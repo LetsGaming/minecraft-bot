@@ -122,76 +122,108 @@ function describeMissing(
   );
 }
 
+interface MissingSettings {
+  id: string;
+  apiUrl: boolean;
+  apiKey: boolean;
+}
+
+/** What stripping the local-mode fields collects along the way. */
+interface LocalModeReport {
+  changes: string[];
+  stripped: Set<string>;
+  missing: MissingSettings[];
+  flat: boolean;
+}
+
+function stripLocal(target: RawObject, report: LocalModeReport): string[] {
+  const found = REMOVED_LOCAL_SERVER_FIELDS.filter((f) => f in target);
+  for (const f of found) {
+    delete target[f];
+    report.stripped.add(f);
+  }
+  return found;
+}
+
+function missingSettings(
+  id: string,
+  server: RawObject,
+  env: MigrationContext["env"],
+): MissingSettings {
+  return {
+    id,
+    apiUrl: isBlank(server.apiUrl),
+    apiKey:
+      isBlank(server.apiKey) &&
+      isBlank(env[`API_KEY_${envSuffix(id)}`]) &&
+      isBlank(env.API_KEY),
+  };
+}
+
+function wrapFlatConfig(
+  config: RawObject,
+  ctx: MigrationContext,
+  report: LocalModeReport,
+): void {
+  const server: RawObject = {};
+  const rootLocal = REMOVED_LOCAL_SERVER_FIELDS.filter((f) => f in config);
+  if (rootLocal.length === 0) return;
+  report.flat = true;
+  for (const key of ["apiUrl", "apiKey"]) {
+    if (key in config) {
+      server[key] = config[key];
+      delete config[key];
+    }
+  }
+  stripLocal(config, report);
+  config.servers = { default: server };
+  report.changes.push(
+    `moved the top-level single-server settings into servers.default ` +
+      `and removed ${rootLocal.join(", ")}`,
+  );
+  report.missing.push(missingSettings("default", server, ctx.env));
+}
+
+function stripServerEntries(
+  servers: RawObject,
+  ctx: MigrationContext,
+  report: LocalModeReport,
+): void {
+  for (const [id, entry] of Object.entries(servers)) {
+    if (!isObject(entry)) continue;
+    const removed = stripLocal(entry, report);
+    if (removed.length === 0) continue;
+    report.changes.push(`servers.${id}: removed ${removed.join(", ")}`);
+    report.missing.push(missingSettings(id, entry, ctx.env));
+  }
+}
+
 const removeLocalMode: ConfigMigrator = {
   from: 0,
   to: 1,
   describe: "remove local-mode server fields and wrap a flat single-server config",
   migrate(input, ctx) {
     const config: RawObject = structuredClone(input);
-    const changes: string[] = [];
-    const strippedAll = new Set<string>();
-    const missing: Array<{ id: string; apiUrl: boolean; apiKey: boolean }> = [];
-    let flat = false;
-
-    const stripLocal = (target: RawObject): string[] => {
-      const found = REMOVED_LOCAL_SERVER_FIELDS.filter((f) => f in target);
-      for (const f of found) {
-        delete target[f];
-        strippedAll.add(f);
-      }
-      return found;
+    const report: LocalModeReport = {
+      changes: [],
+      stripped: new Set<string>(),
+      missing: [],
+      flat: false,
     };
 
     if (config.servers === undefined) {
-      const server: RawObject = {};
-      const rootLocal = REMOVED_LOCAL_SERVER_FIELDS.filter((f) => f in config);
-      if (rootLocal.length > 0) {
-        flat = true;
-        for (const key of ["apiUrl", "apiKey"]) {
-          if (key in config) {
-            server[key] = config[key];
-            delete config[key];
-          }
-        }
-        stripLocal(config);
-        config.servers = { default: server };
-        changes.push(
-          `moved the top-level single-server settings into servers.default ` +
-            `and removed ${rootLocal.join(", ")}`,
-        );
-        missing.push({
-          id: "default",
-          apiUrl: isBlank(server.apiUrl),
-          apiKey:
-            isBlank(server.apiKey) &&
-            isBlank(ctx.env.API_KEY_DEFAULT) &&
-            isBlank(ctx.env.API_KEY),
-        });
-      }
+      wrapFlatConfig(config, ctx, report);
     } else if (isObject(config.servers)) {
-      for (const [id, entry] of Object.entries(config.servers)) {
-        if (!isObject(entry)) continue;
-        const removed = stripLocal(entry);
-        if (removed.length === 0) continue;
-        changes.push(`servers.${id}: removed ${removed.join(", ")}`);
-        missing.push({
-          id,
-          apiUrl: isBlank(entry.apiUrl),
-          apiKey:
-            isBlank(entry.apiKey) &&
-            isBlank(ctx.env[`API_KEY_${envSuffix(id)}`]) &&
-            isBlank(ctx.env.API_KEY),
-        });
-      }
+      stripServerEntries(config.servers, ctx, report);
     }
 
-    const blockers = missing.filter((m) => m.apiUrl || m.apiKey);
+    const blockers = report.missing.filter((m) => m.apiUrl || m.apiKey);
     if (blockers.length > 0) {
       throw new ConfigMigrationError(
-        describeMissing(blockers, [...strippedAll], flat),
+        describeMissing(blockers, [...report.stripped], report.flat),
       );
     }
-    return { config, changes };
+    return { config, changes: report.changes };
   },
 };
 

@@ -71,6 +71,19 @@ function topLevelEntries(cfg: object): Record<string, unknown> {
   );
 }
 
+/** The summary line for one guild, or null when nothing changed. */
+function guildLine(
+  gid: string,
+  b: GuildConfig | undefined,
+  a: GuildConfig | undefined,
+): string | null {
+  if (!b && a) return `guild ${shortId(gid)}: added`;
+  if (b && !a) return `guild ${shortId(gid)}: removed`;
+  if (!b || !a) return null;
+  const parts = diffKeys(topLevelEntries(b), topLevelEntries(a));
+  return parts.length > 0 ? `guild ${shortId(gid)}: ${parts.join(", ")}` : null;
+}
+
 /**
  * Summarize what changed between two loaded configs, excluding the
  * servers block. Returns [] when nothing (reportable) changed.
@@ -91,19 +104,8 @@ export function summarizeConfigChanges(
     ...Object.keys(afterGuilds),
   ]);
   for (const gid of [...guildIds].sort()) {
-    const b = beforeGuilds[gid];
-    const a = afterGuilds[gid];
-    if (!b && a) {
-      lines.push(`guild ${shortId(gid)}: added`);
-      continue;
-    }
-    if (b && !a) {
-      lines.push(`guild ${shortId(gid)}: removed`);
-      continue;
-    }
-    if (!b || !a) continue;
-    const parts = diffKeys(topLevelEntries(b), topLevelEntries(a));
-    if (parts.length > 0) lines.push(`guild ${shortId(gid)}: ${parts.join(", ")}`);
+    const line = guildLine(gid, beforeGuilds[gid], afterGuilds[gid]);
+    if (line) lines.push(line);
   }
 
   return lines;
