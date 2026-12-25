@@ -154,90 +154,90 @@ const globalScope: SchemaRefs = {
   },
 };
 
-export function useSchemaRefs() {
-  /**
-   * Configured Minecraft servers (sysadmin-only; managers get none). A real
-   * failure keeps the last list and is reported through `serversError`.
-   */
-  async function loadServers(): Promise<void> {
-    try {
-      // Server keys are already human-readable (e.g. "smp"), so id == label.
-      state.servers = (await fetchServerNames()).map((id) => ({ id, label: id }));
-      state.serversError = "";
-    } catch (err) {
-      state.serversError = errorMessage(err);
-    }
+/**
+ * Configured Minecraft servers (sysadmin-only; managers get none). A real
+ * failure keeps the last list and is reported through `serversError`.
+ */
+async function loadServers(): Promise<void> {
+  try {
+    // Server keys are already human-readable (e.g. "smp"), so id == label.
+    state.servers = (await fetchServerNames()).map((id) => ({ id, label: id }));
+    state.serversError = "";
+  } catch (err) {
+    state.serversError = errorMessage(err);
   }
+}
 
-  /**
-   * A guild's postable channels and roles, cached.
-   *
-   * A previous failure is retried on the next call: the usual cause is a
-   * permission or connectivity blip, and refusing to retry would strand those
-   * fields on a raw-ID box for the rest of the session.
-   */
-  async function loadGuildRefs(guildId: string): Promise<void> {
-    const entry = state.byGuild[guildId];
-    if (entry && entry.status !== "unavailable") return;
-    state.byGuild[guildId] = { channels: [], roles: [], status: "loading" };
-    try {
-      const [ch, rl] = await Promise.all([
-        apiGet<{ channels: SetupChannel[] }>(
-          `/api/setup/guilds/${encodeURIComponent(guildId)}/channels`,
-        ),
-        apiGet<{ roles: SetupRole[] }>(
-          `/api/setup/guilds/${encodeURIComponent(guildId)}/roles`,
-        ),
-      ]);
-      state.byGuild[guildId] = {
-        channels: ch.channels
-          .filter((c) => POSTABLE_CHANNEL_TYPES.has(c.type))
-          .map((c) => ({ id: c.id, label: `#${c.name}` })),
-        roles: rl.roles
-          .filter((r) => r.name !== "@everyone")
-          .map((r) => ({ id: r.id, label: `@${r.name}` })),
-        status: "ready",
-      };
-    } catch {
-      // The bot may have been removed from the guild, or lost permission to
-      // list its channels. Either way the fields stay editable by ID.
-      state.byGuild[guildId] = { channels: [], roles: [], status: "unavailable" };
-    }
-  }
-
-  /**
-   * A scope that follows a changing guild id.
-   *
-   * `provide()` runs once per instance, so a long-lived editor whose
-   * `guildId` prop changes (one dialog reused for every guild) would
-   * otherwise be pinned to whichever guild it was first opened with, and
-   * quietly offer that guild's channels while editing another. Reading the id
-   * inside the getters defers the question to access time, which is render
-   * time, so the dialog always describes the guild it is currently showing.
-   */
-  function dynamicGuildScope(currentId: () => string): SchemaRefs {
-    return {
-      get servers() {
-        return state.servers;
-      },
-      get channels() {
-        return guildScope(currentId()).channels;
-      },
-      get roles() {
-        return guildScope(currentId()).roles;
-      },
-      get status() {
-        return guildScope(currentId()).status;
-      },
+/**
+ * A guild's postable channels and roles, cached.
+ *
+ * A previous failure is retried on the next call: the usual cause is a
+ * permission or connectivity blip, and refusing to retry would strand those
+ * fields on a raw-ID box for the rest of the session.
+ */
+async function loadGuildRefs(guildId: string): Promise<void> {
+  const entry = state.byGuild[guildId];
+  if (entry && entry.status !== "unavailable") return;
+  state.byGuild[guildId] = { channels: [], roles: [], status: "loading" };
+  try {
+    const [ch, rl] = await Promise.all([
+      apiGet<{ channels: SetupChannel[] }>(
+        `/api/setup/guilds/${encodeURIComponent(guildId)}/channels`,
+      ),
+      apiGet<{ roles: SetupRole[] }>(
+        `/api/setup/guilds/${encodeURIComponent(guildId)}/roles`,
+      ),
+    ]);
+    state.byGuild[guildId] = {
+      channels: ch.channels
+        .filter((c) => POSTABLE_CHANNEL_TYPES.has(c.type))
+        .map((c) => ({ id: c.id, label: `#${c.name}` })),
+      roles: rl.roles
+        .filter((r) => r.name !== "@everyone")
+        .map((r) => ({ id: r.id, label: `@${r.name}` })),
+      status: "ready",
     };
+  } catch {
+    // The bot may have been removed from the guild, or lost permission to
+    // list its channels. Either way the fields stay editable by ID.
+    state.byGuild[guildId] = { channels: [], roles: [], status: "unavailable" };
   }
+}
 
-  /** Fetch on demand and hand back the live scope. Safe to call every render. */
-  function scopeForGuild(guildId: string): SchemaRefs {
-    void loadGuildRefs(guildId);
-    return guildScope(guildId);
-  }
+/**
+ * A scope that follows a changing guild id.
+ *
+ * `provide()` runs once per instance, so a long-lived editor whose
+ * `guildId` prop changes (one dialog reused for every guild) would
+ * otherwise be pinned to whichever guild it was first opened with, and
+ * quietly offer that guild's channels while editing another. Reading the id
+ * inside the getters defers the question to access time, which is render
+ * time, so the dialog always describes the guild it is currently showing.
+ */
+function dynamicGuildScope(currentId: () => string): SchemaRefs {
+  return {
+    get servers() {
+      return state.servers;
+    },
+    get channels() {
+      return guildScope(currentId()).channels;
+    },
+    get roles() {
+      return guildScope(currentId()).roles;
+    },
+    get status() {
+      return guildScope(currentId()).status;
+    },
+  };
+}
 
+/** Fetch on demand and hand back the live scope. Safe to call every render. */
+function scopeForGuild(guildId: string): SchemaRefs {
+  void loadGuildRefs(guildId);
+  return guildScope(guildId);
+}
+
+export function useSchemaRefs() {
   return {
     globalScope, guildScope, dynamicGuildScope, scopeForGuild,
     loadServers, loadGuildRefs,
