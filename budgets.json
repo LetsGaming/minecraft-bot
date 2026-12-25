@@ -57,7 +57,7 @@
     "src/web/frontend/src/views/ConfigView.vue": 592,
     "src/web/frontend/src/views/ConsoleView.vue": 426,
     "src/web/frontend/src/views/ModConfigView.vue": 708,
-    "src/web/frontend/src/views/PlayersView.vue": 665,
+    "src/web/frontend/src/views/PlayersView.vue": 634,
     "src/web/frontend/src/views/PruneView.vue": 1122,
     "src/web/frontend/src/views/RewardsView.vue": 515,
     "src/web/frontend/src/views/StatusView.vue": 493,
@@ -790,5 +790,5 @@
       "maxComplexity": 13
     }
   },
-  "clones": 3
+  "clones": 1
 }

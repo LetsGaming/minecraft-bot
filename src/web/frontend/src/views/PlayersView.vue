@@ -311,30 +311,7 @@
         </h2>
         <p v-if="!listLoaded" class="note" role="status">{{ t("players.loading") }}</p>
         <template v-else-if="list && list.players.length">
-          <ResponsiveTable
-            :columns="columns"
-            :rows="list.players"
-            :caption="t('players.caption', { server: activeServer })"
-            :row-key="(p: PlayerRow) => p.name"
-            :busy="() => listLoading"
-          >
-            <template #cell-name="{ row }">
-              <button type="button" class="link-btn" @click="openPlayer(row.name)">
-                <StatusChip v-if="row.online" state="online" variant="dot" :label="t('players.onlineNow')" />
-                {{ row.name }}
-              </button>
-            </template>
-            <template #cell-playtimeMs="{ row }">{{ formatSpan(row.playtimeMs) }}</template>
-            <template #cell-lastSeen="{ row }">
-              <span v-if="row.online" class="dim">{{ t("players.onlineNow") }}</span>
-              <span v-else-if="row.lastSeen" class="dim" :title="timestampTitle(row.lastSeen)">{{ relativeAge(row.lastSeen) }}</span>
-              <span v-else class="dim">{{ t("players.notRecorded") }}</span>
-            </template>
-            <template #cell-firstSeen="{ row }">
-              <span v-if="row.firstSeen" class="dim" :title="timestampTitle(row.firstSeen)">{{ relativeAge(row.firstSeen) }}</span>
-              <span v-else class="dim">{{ t("players.notRecorded") }}</span>
-            </template>
-          </ResponsiveTable>
+          <PlayersTable :players="list.players" :server="activeServer" :loading="listLoading" @open-player="openPlayer" />
           <div v-if="totalPages > 1" class="pager-row">
             <PagerNav
               :page="page"
@@ -364,7 +341,6 @@ import { MS } from "@mcbot/schema";
 import type {
   PlayerHeadInfo,
   PlayerHeadRefresh,
-  PlayerRow,
   PlayerSessionDto,
   PlayerSortField,
   SkinOutcomeKind,
@@ -376,6 +352,7 @@ import EmptyState from "../components/ui/EmptyState.vue";
 import InlineError from "../components/ui/InlineError.vue";
 import InlineBanner from "../components/ui/InlineBanner.vue";
 import ResponsiveTable from "../components/ui/ResponsiveTable.vue";
+import PlayersTable from "../components/players/PlayersTable.vue";
 import PagerNav from "../components/mods/PagerNav.vue";
 import type { ResponsiveColumn } from "../components/ui/types";
 import { apiGet, apiSend } from "../api";
@@ -435,13 +412,6 @@ const sortOptions = computed<Array<{ value: PlayerSortField; label: string }>>((
   { value: "name", label: t("players.col.player") },
 ]);
 
-const columns = computed<ResponsiveColumn[]>(() => [
-  { key: "name", label: t("players.col.player"), primary: true },
-  { key: "playtimeMs", label: t("players.col.playtime"), numeric: true },
-  { key: "sessions", label: t("players.col.sessions"), numeric: true },
-  { key: "lastSeen", label: t("players.col.lastSeen") },
-  { key: "firstSeen", label: t("players.col.firstSeen") },
-]);
 const sessionColumns = computed<ResponsiveColumn[]>(() => [
   { key: "joinedAt", label: t("players.col.joined"), primary: true },
   { key: "duration", label: t("players.col.duration") },
@@ -618,7 +588,6 @@ watch(
 );
 </script>
 
-<style scoped src="../styles/linkButton.css"></style>
 <style scoped src="../styles/panel.css"></style>
 
 <style scoped>
