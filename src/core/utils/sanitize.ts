@@ -20,6 +20,16 @@ export function stripControlChars(input: string): string {
   return input.replace(/\p{C}/gu, "");
 }
 
+/**
+ * The first `max` UTF-16 units of `text`, without half of a character at the end: an emoji
+ * takes two units, and a cut between them leaves a lone surrogate.
+ */
+function truncate(text: string, max: number): string {
+  const cut = text.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
 export interface SanitizedConsoleInput {
   name: string;
   message: string;
@@ -37,8 +47,8 @@ export function sanitizeForComponent(
   message: string,
 ): SanitizedConsoleInput {
   return {
-    name: stripControlChars(name).slice(0, MAX_NAME_LENGTH),
-    message: stripControlChars(message).slice(0, MAX_MESSAGE_LENGTH),
+    name: truncate(stripControlChars(name), MAX_NAME_LENGTH),
+    message: truncate(stripControlChars(message), MAX_MESSAGE_LENGTH),
   };
 }
 
@@ -73,5 +83,5 @@ export const MAX_REASON_LENGTH = 160;
  * a shared console-input rule outside the one module that owns them.
  */
 export function sanitizeReason(raw: string | null): string {
-  return stripControlChars(raw ?? "").slice(0, MAX_REASON_LENGTH).trim();
+  return truncate(stripControlChars(raw ?? ""), MAX_REASON_LENGTH).trim();
 }
