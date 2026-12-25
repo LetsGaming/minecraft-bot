@@ -21,7 +21,7 @@ export interface WantedRegion {
 /** Waits before the second, third and fourth try of a tile whose fetch failed. */
 export const RETRY_DELAYS_MS = [1_000, 4_000, 15_000] as const;
 
-export function createTileStore<T extends TileImage>(options: {
+export interface TileStoreOptions<T extends TileImage> {
   load: TileLoader<T>;
   /** Called when a tile arrives (or turns out to be absent), so the map can redraw. */
   onChange: () => void;
@@ -33,111 +33,134 @@ export function createTileStore<T extends TileImage>(options: {
   onError?: (rx: number, rz: number, err: unknown) => void;
   /** Waits before each retry of a failed fetch; one attempt more than there are entries. */
   retryDelaysMs?: readonly number[];
-}) {
-  const concurrency = options.concurrency ?? 3;
-  const maxTiles = options.maxTiles ?? 160;
-  const retryDelays = options.retryDelaysMs ?? RETRY_DELAYS_MS;
+}
 
-  const done = new Map<string, T | "none">();
-  const inFlight = new Set<string>();
+type Queued = WantedRegion & { key: string };
+
+interface TileState<T extends TileImage> {
+  options: TileStoreOptions<T>;
+  done: Map<string, T | "none">;
+  inFlight: Set<string>;
   /** Regions whose fetch failed: how often, and not before when to ask again. */
-  const failed = new Map<string, { count: number; retryAt: number }>();
-  const timers = new Set<ReturnType<typeof setTimeout>>();
+  failed: Map<string, { count: number; retryAt: number }>;
+  timers: Set<ReturnType<typeof setTimeout>>;
+  queue: Queued[];
+  generation: number;
+}
+
+function arrived<T extends TileImage>(state: TileState<T>, key: string, image: T | null, mine: number): void {
+  if (mine !== state.generation) {
+    image?.close?.();
+    return;
+  }
+  state.failed.delete(key);
+  const replaced = state.done.get(key);
+  if (replaced && replaced !== "none" && replaced !== image) replaced.close?.();
+  state.done.set(key, image ?? "none");
+}
+
+// A busy wrapper, a proxy timeout or a dropped connection is not "this region has no
+// picture": try again a few times before the region is left plain.
+function fetchFailed<T extends TileImage>(state: TileState<T>, next: Queued, err: unknown, mine: number): void {
+  if (mine !== state.generation) return;
+  const { options, failed, done, timers } = state;
+  const count = (failed.get(next.key)?.count ?? 0) + 1;
+  const delay = (options.retryDelaysMs ?? RETRY_DELAYS_MS)[count - 1];
+  if (delay === undefined) {
+    failed.delete(next.key);
+    done.set(next.key, "none");
+    options.onError?.(next.rx, next.rz, err);
+    return;
+  }
+  failed.set(next.key, { count, retryAt: Date.now() + delay });
+  // The redraw that follows asks for the regions in view again, this one included.
+  const timer = setTimeout(() => {
+    timers.delete(timer);
+    if (mine === state.generation) options.onChange();
+  }, delay);
+  timers.add(timer);
+}
+
+function pump<T extends TileImage>(state: TileState<T>): void {
+  const { options, done, inFlight } = state;
+  while (inFlight.size < (options.concurrency ?? 3) && state.queue.length > 0) {
+    const next = state.queue.shift()!;
+    if (done.has(next.key) || inFlight.has(next.key)) continue;
+    inFlight.add(next.key);
+    const mine = state.generation;
+    void options
+      .load(next.rx, next.rz)
+      .then(
+        (image) => arrived(state, next.key, image, mine),
+        (err: unknown) => fetchFailed(state, next, err, mine),
+      )
+      .finally(() => {
+        // After a reset this key may already belong to a newer fetch of the same region.
+        if (mine !== state.generation) return;
+        inFlight.delete(next.key);
+        options.onChange();
+        pump(state);
+      });
+  }
+}
+
+function release<T extends TileImage>({ options, done }: TileState<T>, wanted: ReadonlySet<string>): void {
+  const maxTiles = options.maxTiles ?? 160;
+  if (done.size <= maxTiles) return;
+  for (const [key, value] of done) {
+    if (done.size <= maxTiles) break;
+    if (wanted.has(key)) continue;
+    if (value !== "none") value.close?.();
+    done.delete(key);
+  }
+}
+
+/** Say which regions the view wants now; ones no longer wanted stop waiting. */
+function want<T extends TileImage>(state: TileState<T>, regions: readonly WantedRegion[]): void {
+  const { done, inFlight, failed } = state;
   const waiting = (key: string): boolean => (failed.get(key)?.retryAt ?? 0) > Date.now();
-  let queue: Array<WantedRegion & { key: string }> = [];
-  let generation = 0;
+  const wanted = new Set(regions.map((r) => regionKey(r.rx, r.rz)));
+  state.queue = regions
+    .map((r) => ({ ...r, key: regionKey(r.rx, r.rz) }))
+    .filter((r) => !done.has(r.key) && !inFlight.has(r.key) && !waiting(r.key))
+    .sort((a, b) => a.priority - b.priority);
+  release(state, wanted);
+  pump(state);
+}
 
-  function pump(): void {
-    while (inFlight.size < concurrency && queue.length > 0) {
-      const next = queue.shift()!;
-      if (done.has(next.key) || inFlight.has(next.key)) continue;
-      inFlight.add(next.key);
-      const mine = generation;
-      void options
-        .load(next.rx, next.rz)
-        .then(
-          (image) => {
-            if (mine !== generation) {
-              image?.close?.();
-              return;
-            }
-            failed.delete(next.key);
-            const replaced = done.get(next.key);
-            if (replaced && replaced !== "none" && replaced !== image) replaced.close?.();
-            done.set(next.key, image ?? "none");
-          },
-          (err: unknown) => {
-            if (mine !== generation) return;
-            // A busy wrapper, a proxy timeout or a dropped connection is not "this region has no
-            // picture": try again a few times before the region is left plain.
-            const count = (failed.get(next.key)?.count ?? 0) + 1;
-            const delay = retryDelays[count - 1];
-            if (delay === undefined) {
-              failed.delete(next.key);
-              done.set(next.key, "none");
-              options.onError?.(next.rx, next.rz, err);
-              return;
-            }
-            failed.set(next.key, { count, retryAt: Date.now() + delay });
-            // The redraw that follows asks for the regions in view again, this one included.
-            const timer = setTimeout(() => {
-              timers.delete(timer);
-              if (mine === generation) options.onChange();
-            }, delay);
-            timers.add(timer);
-          },
-        )
-        .finally(() => {
-          // After a reset this key may already belong to a newer fetch of the same region.
-          if (mine !== generation) return;
-          inFlight.delete(next.key);
-          options.onChange();
-          pump();
-        });
-    }
-  }
+/** Forget everything, for another dimension or another plan. Arrivals still in flight are dropped. */
+function forget<T extends TileImage>(state: TileState<T>): void {
+  const { done, inFlight, failed, timers } = state;
+  state.generation++;
+  state.queue = [];
+  inFlight.clear();
+  for (const value of done.values()) if (value !== "none") value.close?.();
+  done.clear();
+  failed.clear();
+  for (const timer of timers) clearTimeout(timer);
+  timers.clear();
+}
 
-  function release(wanted: ReadonlySet<string>): void {
-    if (done.size <= maxTiles) return;
-    for (const [key, value] of done) {
-      if (done.size <= maxTiles) break;
-      if (wanted.has(key)) continue;
-      if (value !== "none") value.close?.();
-      done.delete(key);
-    }
-  }
+export function createTileStore<T extends TileImage>(options: TileStoreOptions<T>) {
+  const state: TileState<T> = {
+    options,
+    done: new Map(),
+    inFlight: new Set(),
+    failed: new Map(),
+    timers: new Set(),
+    queue: [],
+    generation: 0,
+  };
 
   return {
     /** The tile if it has arrived, "none" if the region has no picture, null if not known yet. */
     get(rx: number, rz: number): T | "none" | null {
-      return done.get(regionKey(rx, rz)) ?? null;
+      return state.done.get(regionKey(rx, rz)) ?? null;
     },
-
-    /** Say which regions the view wants now; ones no longer wanted stop waiting. */
-    want(regions: readonly WantedRegion[]): void {
-      const wanted = new Set(regions.map((r) => regionKey(r.rx, r.rz)));
-      queue = regions
-        .map((r) => ({ ...r, key: regionKey(r.rx, r.rz) }))
-        .filter((r) => !done.has(r.key) && !inFlight.has(r.key) && !waiting(r.key))
-        .sort((a, b) => a.priority - b.priority);
-      release(wanted);
-      pump();
-    },
-
-    /** Forget everything, for another dimension or another plan. Arrivals still in flight are dropped. */
-    reset(): void {
-      generation++;
-      queue = [];
-      inFlight.clear();
-      for (const value of done.values()) if (value !== "none") value.close?.();
-      done.clear();
-      failed.clear();
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
-    },
-
+    want: (regions: readonly WantedRegion[]): void => want(state, regions),
+    reset: (): void => forget(state),
     get loading(): number {
-      return inFlight.size + queue.length;
+      return state.inFlight.size + state.queue.length;
     },
   };
 }
