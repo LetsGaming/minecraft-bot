@@ -48,7 +48,20 @@ function outcomeOf(res: ScriptResponse): ScriptOutcome {
   return { ok: res.ok, exitCode: res.exitCode, output, error: "" };
 }
 
-export function useBackups() {
+interface FilePage {
+  files: BackupFileInfo[];
+  nextCursor: string | null;
+  total: number;
+  stale?: StaleInfo | null;
+}
+
+function pageUrl(id: string, cursor: string | null): string {
+  const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
+  if (cursor) params.set("cursor", cursor);
+  return `/api/servers/${encodeURIComponent(id)}/backups/files?${params.toString()}`;
+}
+
+function useListState() {
   const files = ref<BackupFileInfo[]>([]);
   const total = ref(0);
   /** Set when the index came from cache because the wrapper did not answer. */
@@ -62,10 +75,36 @@ export function useBackups() {
   const errorStatus = ref<number | null>(null);
   const summary = ref<BackupSummaryResponse | null>(null);
   const summaryError = ref("");
-  let serverId = "";
+  const server = { id: "" };
+  return { server, files, total, stale, cursor, loading, initialLoad, error, errorStatus, summary, summaryError };
+}
 
-  const hasMore = computed(() => cursor.value !== null);
+type ListState = ReturnType<typeof useListState>;
 
+/** Nothing of the old server may stay on screen to be acted on. */
+function forgetServer({ initialLoad, files, cursor, total, summary }: ListState): void {
+  initialLoad.value = true;
+  files.value = [];
+  cursor.value = null;
+  total.value = 0;
+  summary.value = null;
+}
+
+function adoptPage({ files, cursor, total, stale }: ListState, page: FilePage, append: boolean): void {
+  files.value = append ? [...files.value, ...page.files] : page.files;
+  cursor.value = page.nextCursor;
+  total.value = page.total;
+  stale.value = page.stale ?? null;
+}
+
+function adoptFailure({ files, error, errorStatus }: ListState, err: unknown, append: boolean): void {
+  error.value = errorMessage(err);
+  errorStatus.value = err instanceof ApiError ? err.status : null;
+  if (!append) files.value = [];
+}
+
+function useBackupList(state: ListState) {
+  const { server, cursor, loading, initialLoad, error, errorStatus, summary, summaryError } = state;
   /**
    * AUD-011: bumped by every list request, so only the newest answer lands.
    * Returning early while a request was in flight dropped a server switch:
@@ -77,43 +116,20 @@ export function useBackups() {
   async function load(id: string, append = false): Promise<void> {
     // "Load more" on the same server waits for the page in flight; anything
     // else (a switch, a refresh) supersedes it.
-    if (append && loading.value && id === serverId) return;
+    if (append && loading.value && id === server.id) return;
     const mine = ++generation;
-    if (id !== serverId) {
-      // Nothing of the old server may stay on screen to be acted on.
-      initialLoad.value = true;
-      files.value = [];
-      cursor.value = null;
-      total.value = 0;
-      summary.value = null;
-    }
-    serverId = id;
+    if (id !== server.id) forgetServer(state);
+    server.id = id;
     loading.value = true;
     error.value = "";
     errorStatus.value = null;
     try {
-      const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
-      if (append && cursor.value) params.set("cursor", cursor.value);
-
-      const res = await apiGet<{
-        files: BackupFileInfo[];
-        nextCursor: string | null;
-        total: number;
-        stale?: StaleInfo | null;
-      }>(
-        `/api/servers/${encodeURIComponent(id)}/backups/files?${params.toString()}`,
-      );
-
+      const res = await apiGet<FilePage>(pageUrl(id, append ? cursor.value : null));
       if (mine !== generation) return;
-      files.value = append ? [...files.value, ...res.files] : res.files;
-      cursor.value = res.nextCursor;
-      total.value = res.total;
-      stale.value = res.stale ?? null;
+      adoptPage(state, res, append);
     } catch (err) {
       if (mine !== generation) return;
-      error.value = errorMessage(err);
-      errorStatus.value = err instanceof ApiError ? err.status : null;
-      if (!append) files.value = [];
+      adoptFailure(state, err, append);
     } finally {
       if (mine === generation) {
         loading.value = false;
@@ -122,76 +138,75 @@ export function useBackups() {
     }
   }
 
-  function loadMore(): Promise<void> {
-    return load(serverId, true);
-  }
-
   /** Counts and sizes per folder. Optional: the list works without it. */
   async function loadSummary(id: string): Promise<void> {
     summaryError.value = "";
     try {
-      const res = await apiGet<BackupSummaryResponse>(
-        `/api/servers/${encodeURIComponent(id)}/backups/summary`,
-      );
-      if (id === serverId) summary.value = res;
+      const res = await apiGet<BackupSummaryResponse>(`/api/servers/${encodeURIComponent(id)}/backups/summary`);
+      if (id === server.id) summary.value = res;
     } catch (err) {
-      if (id !== serverId) return;
+      if (id !== server.id) return;
       summary.value = null;
       summaryError.value = errorMessage(err);
     }
   }
 
-  /**
-   * Start a download.
-   *
-   * A plain navigation rather than fetch-then-blob, and that is the point:
-   * these archives run to gigabytes, so letting the browser own the transfer
-   * means it streams to disk, shows its own progress from the Content-Length
-   * the backend forwards, and can resume. Pulling it into JS memory first
-   * would defeat every one of those.
-   */
-  /** Is this archive one of the current server's, as listed now? (AUD-011) */
-  function listed(fileId: string): boolean {
-    return files.value.some((f) => f.id === fileId);
-  }
+  return { load, loadMore: (): Promise<void> => load(server.id, true), loadSummary };
+}
 
-  function download(fileId: string): void {
-    if (!listed(fileId)) return;
-    window.location.href =
-      `/api/servers/${encodeURIComponent(serverId)}` +
-      `/backups/files/${encodeURIComponent(fileId)}/download`;
-  }
+const backupsBase = (serverId: string): string => `/api/servers/${encodeURIComponent(serverId)}`;
 
-  /** Runs the suite's backup script through the `backup` server action. */
-  async function create(): Promise<ScriptOutcome> {
-    try {
-      const res = await apiSend<ScriptResponse>(
-        "POST",
-        `/api/servers/${encodeURIComponent(serverId)}/backup`,
-      );
-      return outcomeOf(res);
-    } catch (err) {
-      return { ok: false, exitCode: null, output: "", error: errorMessage(err) };
-    }
-  }
+const requestFailed = (err: unknown): ScriptOutcome => ({ ok: false, exitCode: null, output: "", error: errorMessage(err) });
 
-  async function restore(file: BackupFileInfo): Promise<ScriptOutcome> {
-    // A confirmation opened before a server switch must not land on the
-    // server switched to.
-    if (!listed(file.id)) {
-      return { ok: false, exitCode: null, output: "", error: t("backups.switchedServer") };
-    }
-    try {
-      const res = await apiSend<ScriptResponse>(
-        "POST",
-        `/api/servers/${encodeURIComponent(serverId)}` +
-          `/backups/files/${encodeURIComponent(file.id)}/restore`,
-      );
-      return outcomeOf(res);
-    } catch (err) {
-      return { ok: false, exitCode: null, output: "", error: errorMessage(err) };
-    }
+/** Is this archive one of the current server's, as listed now? (AUD-011) */
+const listed = (state: ListState, fileId: string): boolean => state.files.value.some((f) => f.id === fileId);
+
+/**
+ * Start a download.
+ *
+ * A plain navigation rather than fetch-then-blob, and that is the point:
+ * these archives run to gigabytes, so letting the browser own the transfer
+ * means it streams to disk, shows its own progress from the Content-Length
+ * the backend forwards, and can resume. Pulling it into JS memory first
+ * would defeat every one of those.
+ */
+function download(state: ListState, fileId: string): void {
+  if (!listed(state, fileId)) return;
+  window.location.href = `${backupsBase(state.server.id)}/backups/files/${encodeURIComponent(fileId)}/download`;
+}
+
+/** Runs the suite's backup script through the `backup` server action. */
+async function create(state: ListState): Promise<ScriptOutcome> {
+  try {
+    const res = await apiSend<ScriptResponse>("POST", `${backupsBase(state.server.id)}/backup`);
+    return outcomeOf(res);
+  } catch (err) {
+    return requestFailed(err);
   }
+}
+
+async function restore(state: ListState, file: BackupFileInfo): Promise<ScriptOutcome> {
+  // A confirmation opened before a server switch must not land on the
+  // server switched to.
+  if (!listed(state, file.id)) {
+    return { ok: false, exitCode: null, output: "", error: t("backups.switchedServer") };
+  }
+  try {
+    const res = await apiSend<ScriptResponse>(
+      "POST",
+      `${backupsBase(state.server.id)}/backups/files/${encodeURIComponent(file.id)}/restore`,
+    );
+    return outcomeOf(res);
+  } catch (err) {
+    return requestFailed(err);
+  }
+}
+
+export function useBackups() {
+  const state = useListState();
+  const { server, files, total, stale, cursor, loading, initialLoad, error, errorStatus, summary, summaryError } = state;
+  const { load, loadMore, loadSummary } = useBackupList(state);
+  const hasMore = computed(() => cursor.value !== null);
 
   /**
    * Permanently delete an archive.
@@ -201,17 +216,16 @@ export function useBackups() {
    * cursor/total this composable holds still need a fresh first page.
    */
   async function remove(file: BackupFileInfo): Promise<ActionOutcome> {
-    if (!listed(file.id)) return { ok: false, error: t("backups.switchedServer") };
+    if (!listed(state, file.id)) return { ok: false, error: t("backups.switchedServer") };
     try {
       await apiSend<{ ok: boolean }>(
         "DELETE",
-        `/api/servers/${encodeURIComponent(serverId)}` +
-          `/backups/files/${encodeURIComponent(file.id)}`,
+        `${backupsBase(server.id)}/backups/files/${encodeURIComponent(file.id)}`,
       );
       files.value = files.value.filter((f) => f.id !== file.id);
       total.value = Math.max(0, total.value - 1);
-      void load(serverId);
-      void loadSummary(serverId);
+      void load(server.id);
+      void loadSummary(server.id);
       return { ok: true, error: "" };
     } catch (err) {
       return { ok: false, error: errorMessage(err) };
@@ -219,22 +233,11 @@ export function useBackups() {
   }
 
   return {
-    files,
-    total,
-    stale,
-    loading,
-    initialLoad,
-    error,
-    errorStatus,
-    hasMore,
-    summary,
-    summaryError,
-    load,
-    loadMore,
-    loadSummary,
-    download,
-    create,
-    restore,
+    files, total, stale, loading, initialLoad, error, errorStatus, hasMore, summary, summaryError,
+    load, loadMore, loadSummary,
+    download: (fileId: string): void => download(state, fileId),
+    create: (): Promise<ScriptOutcome> => create(state),
+    restore: (file: BackupFileInfo): Promise<ScriptOutcome> => restore(state, file),
     remove,
   };
 }
