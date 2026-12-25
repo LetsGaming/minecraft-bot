@@ -31,26 +31,16 @@ import {
   schemaFromConfig,
   type ConfigEdit,
 } from "@mcbot/core/utils/configfmt/index.js";
-import { log } from "@mcbot/core/utils/logger.js";
-import { currentSession } from "../auth/auth.js";
-import { BadGateway, BadRequest, Conflict } from "../errors.js";
+import { BadRequest, Conflict } from "../errors.js";
 import {
   IdParams,
   ConfigFileParams,
   ConfigReadQuery,
   ModConfigWriteBody,
   ModConfigRevertBody,
-  QueueResolveBody,
 } from "./schemas.js";
 import { readThrough } from "@mcbot/core/utils/wrapper/lastKnown.js";
 import { cached } from "@mcbot/core/utils/cache.js";
-import {
-  pendingForServer,
-  dropForFile,
-  rebaseEdit,
-  dropEditByKey,
-} from "@mcbot/core/utils/stores/queuedEdits.js";
-import { flushQueuedEdits, previewQueuedEdits } from "@mcbot/core/utils/wrapper/queueFlush.js";
 import { bustConfigFile, lastKnownKey, ttlKey } from "./cacheKeys.js";
 import { flagParam } from "./query.js";
 import {
@@ -58,26 +48,28 @@ import {
   requireFileId,
   requireServer,
   wrapperCall,
+  type ConfiguredServer,
 } from "./support.js";
 import {
   accessFailure,
   assertWritable,
+  CONFIG_ID_LABEL,
   holdsSecrets,
   loadConfigFile,
   mayTouchSecretFiles,
-  queueFromCache,
+  queueWhileUnreachable,
   requestIsSysadmin,
   REVERT_RACE_MESSAGE,
   SAVE_RACE_MESSAGE,
   STALE_FILE_MESSAGE,
 } from "./modConfigAccess.js";
+import type { Api } from "./api.js";
 
 export { assertWritable, type ConfigSnapshot } from "./modConfigAccess.js";
 
 const TTL_CONFIG_INDEX = 15 * MS.second;
 const AUDIT_EDITS_SHOWN = 6;
 const AUDIT_DETAIL_MAX = 300;
-const CONFIG_ID_LABEL = "config";
 /** A one-line summary of what changed, for the audit log. */
 function describeEdits(edits: ConfigEdit[]): string {
   return edits
@@ -87,9 +79,35 @@ function describeEdits(edits: ConfigEdit[]): string {
     .slice(0, AUDIT_DETAIL_MAX);
 }
 
+/** Send the spliced text to the wrapper; a file that changed in the meantime is a 409. */
+function sendConfigWrite(
+  server: ConfiguredServer,
+  next: string,
+  base: { serverId: string; fileId: string; etag: string; allowProtected: boolean },
+) {
+  return wrapperCall(
+    "Config write",
+    { server: base.serverId },
+    async () => {
+      const written = await writeConfigFile(server.config, base.fileId, next, base.etag, {
+        allowProtected: base.allowProtected,
+      });
+      if (!written.ok) throw new Conflict(SAVE_RACE_MESSAGE);
+      return written;
+    },
+    { translate: accessFailure },
+  );
+}
+
 export function registerModConfigRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerConfigIndex(api);
+  registerConfigRead(api);
+  registerConfigWrite(api);
+  registerConfigRevert(api);
+}
 
+function registerConfigIndex(api: Api): void {
   api.get(
     "/api/servers/:id/configs",
     {
@@ -119,7 +137,9 @@ export function registerModConfigRoutes(app: FastifyInstance): void {
       return { files, truncated: value.truncated, stale };
     },
   );
+}
 
+function registerConfigRead(api: Api): void {
   api.get(
     "/api/servers/:id/configs/:fileId",
     {
@@ -154,72 +174,9 @@ export function registerModConfigRoutes(app: FastifyInstance): void {
       };
     },
   );
+}
 
-  api.get(
-    "/api/servers/:id/configs-queue",
-    {
-      schema: { params: IdParams },
-      config: { capability: "config:read", scope: "server", param: "id" },
-    },
-    async (req) => ({ pending: pendingForServer(req.params.id) }),
-  );
-
-  api.get(
-    "/api/servers/:id/configs-queue/preview",
-    {
-      schema: { params: IdParams },
-      config: { capability: "config:read", scope: "server", param: "id" },
-    },
-    async (req) => previewQueuedEdits(req.params.id),
-  );
-
-  api.post(
-    "/api/servers/:id/configs-queue/flush",
-    {
-      schema: { params: IdParams },
-      config: { capability: "config:write", scope: "server", param: "id" },
-    },
-    async (req) => {
-      const session = currentSession(req);
-      return flushQueuedEdits(req.params.id, { tag: session.tag, uid: session.uid });
-    },
-  );
-
-  api.post(
-    "/api/servers/:id/configs-queue/resolve",
-    {
-      schema: { params: IdParams, body: QueueResolveBody },
-      config: { capability: "config:write", scope: "server", param: "id" },
-    },
-    async (req) => {
-      const { fileId, keyPath, choice, currentValue } = req.body;
-      requireFileId(fileId, CONFIG_ID_LABEL);
-      if (choice === "current") {
-        // Keep what is on disk: the queued edit is abandoned entirely.
-        dropEditByKey(req.params.id, fileId, keyPath);
-      } else {
-        // Keep mine: the edit stands, but its baseline moves to what is on
-        // disk now, so the next flush sees an untouched key and writes it.
-        rebaseEdit(req.params.id, fileId, keyPath, currentValue ?? null);
-      }
-      return { ok: true };
-    },
-  );
-
-  api.delete(
-    "/api/servers/:id/configs-queue/:fileId",
-    {
-      schema: { params: ConfigFileParams },
-      config: { capability: "config:write", scope: "server", param: "id" },
-    },
-    async (req) => {
-      // Abandoning queued edits is a real choice, an operator who has since
-      // fixed the value by hand should not be forced to resolve a conflict.
-      dropForFile(req.params.id, requireFileId(req.params.fileId, CONFIG_ID_LABEL));
-      return { ok: true };
-    },
-  );
-
+function registerConfigWrite(api: Api): void {
   api.put(
     "/api/servers/:id/configs/:fileId",
     {
@@ -237,22 +194,7 @@ export function registerModConfigRoutes(app: FastifyInstance): void {
       try {
         loaded = await loadConfigFile(req, server, serverId, fileId, "live");
       } catch (err) {
-        // The wrapper is not answering, so this write cannot land now. Hold
-        // it instead of discarding it: the operator could see this file (the
-        // read fell back to cache), so refusing their edit outright would
-        // mean showing someone data they are then forbidden to act on.
-        if (!(err instanceof BadGateway)) throw err;
-        const queued = queueFromCache(
-          serverId,
-          fileId,
-          edits,
-          etag,
-          currentSession(req),
-          await mayTouchSecretFiles(req, server),
-        );
-        if (!queued) throw err;
-        log.warn("web", `Config write on ${serverId} queued (${edits.length} key(s))`);
-        return queued;
+        return queueWhileUnreachable(err, req, server, { serverId, fileId, edits, etag });
       }
 
       const { contents: current, maySecret } = loaded;
@@ -264,18 +206,12 @@ export function registerModConfigRoutes(app: FastifyInstance): void {
         detail: `${current.file.relPath}: ${describeEdits(edits)}`,
       });
 
-      const result = await wrapperCall(
-        "Config write",
-        { server: serverId },
-        async () => {
-          const written = await writeConfigFile(server.config, fileId, next, current.etag, {
-            allowProtected: requestIsSysadmin(req),
-          });
-          if (!written.ok) throw new Conflict(SAVE_RACE_MESSAGE);
-          return written;
-        },
-        { translate: accessFailure },
-      );
+      const result = await sendConfigWrite(server, next, {
+        serverId,
+        fileId,
+        etag: current.etag,
+        allowProtected: requestIsSysadmin(req),
+      });
       // The file we cached is now the old one. Dropping every copy means the
       // next read goes live and cannot serve a value this write superseded:
       // a stale answer is acceptable, a wrong one is not.
@@ -283,7 +219,9 @@ export function registerModConfigRoutes(app: FastifyInstance): void {
       return { etag: result.etag, snapshot: result.snapshot };
     },
   );
+}
 
+function registerConfigRevert(api: Api): void {
   api.post(
     "/api/servers/:id/configs/:fileId/revert",
     {

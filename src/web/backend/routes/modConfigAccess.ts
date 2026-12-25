@@ -17,7 +17,8 @@ import {
   type ConfigAccessErrorKind,
 } from "@mcbot/core/utils/server/configAccessError.js";
 import { currentSession, isSysadmin } from "../auth/auth.js";
-import { BadRequest, Conflict, Forbidden, HttpError } from "../errors.js";
+import { BadGateway, BadRequest, Conflict, Forbidden, HttpError } from "../errors.js";
+import { log } from "@mcbot/core/utils/logger.js";
 import { readThrough, recall } from "@mcbot/core/utils/wrapper/lastKnown.js";
 import { cached } from "@mcbot/core/utils/cache.js";
 import type { QueuedWriteResult } from "@mcbot/schema/contract.js";
@@ -26,6 +27,7 @@ import { lastKnownKey, ttlKey } from "./cacheKeys.js";
 import { wrapperCall, type ConfiguredServer } from "./support.js";
 
 const TTL_CONFIG_FILE = 10 * MS.second;
+export const CONFIG_ID_LABEL = "config";
 /** Mod-configs wrapper feature level that redacts secrets on read and guards protected keys. */
 const REDACTING_FEATURE_VERSION = 2;
 
@@ -205,4 +207,32 @@ export function queueFromCache(
   );
 
   return { queued: true, queuedAt, keys: edits.map((e) => e.path) };
+}
+
+/**
+ * The write path's answer to a failed live read. An unreachable wrapper means
+ * the edit is held for later: the operator could see this file (the read fell
+ * back to cache), so refusing the edit outright would mean showing someone
+ * data they are then forbidden to act on. Any other failure, or no cached copy
+ * to base the edit on, rethrows.
+ */
+export async function queueWhileUnreachable(
+  err: unknown,
+  req: FastifyRequest,
+  server: ConfiguredServer,
+  write: { serverId: string; fileId: string; edits: ConfigEdit[]; etag: string },
+): Promise<QueuedWriteResult> {
+  if (!(err instanceof BadGateway)) throw err;
+  const { serverId, fileId, edits, etag } = write;
+  const queued = queueFromCache(
+    serverId,
+    fileId,
+    edits,
+    etag,
+    currentSession(req),
+    await mayTouchSecretFiles(req, server),
+  );
+  if (!queued) throw err;
+  log.warn("web", `Config write on ${serverId} queued (${edits.length} key(s))`);
+  return queued;
 }
