@@ -14,6 +14,7 @@
  * reply.code().send() (fastify.md).
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { getServerIds } from "@mcbot/core/config.js";
 import { getUptimeStats } from "@mcbot/core/utils/stores/uptimeTracker.js";
@@ -111,3 +112,5 @@ export function registerMonitoringRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerMonitoringRoutes };

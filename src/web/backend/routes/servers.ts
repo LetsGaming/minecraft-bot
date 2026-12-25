@@ -11,6 +11,7 @@
  * failure logs its detail and returns a fixed, path-free message.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import {
   runScript,
@@ -237,3 +238,5 @@ export function registerServerRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerServerRoutes };

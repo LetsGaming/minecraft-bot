@@ -14,6 +14,7 @@
  */
 import { Readable } from "stream";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import {
   readBackups,
@@ -247,3 +248,5 @@ export function registerBackupRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerBackupRoutes };

@@ -15,6 +15,7 @@
  * rendered by the one error handler, no per-route reply.code().send().
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { readRawConfig } from "@mcbot/core/utils/config/configService.js";
 import {
@@ -104,3 +105,5 @@ export function registerSetupRoutes(app: FastifyInstance): void {
     return { servers };
   });
 }
+
+export const routes: RouteModule = { scope: "guild", register: registerSetupRoutes };

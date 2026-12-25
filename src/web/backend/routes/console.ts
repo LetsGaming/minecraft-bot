@@ -14,6 +14,7 @@
  * stream and the ticket machinery is simply gone.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { loadConfig } from "@mcbot/core/config.js";
 import { MS } from "@mcbot/schema";
@@ -184,3 +185,4 @@ export function registerConsoleRoutes(app: FastifyInstance): void {
   );
 }
 
+export const routes: RouteModule = { scope: "host", register: registerConsoleRoutes };

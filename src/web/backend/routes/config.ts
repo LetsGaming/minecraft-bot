@@ -9,6 +9,7 @@
  * not statically known.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import {
   readRawConfig,
@@ -243,3 +244,5 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerConfigRoutes };

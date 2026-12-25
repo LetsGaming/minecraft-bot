@@ -4,8 +4,9 @@
  *
  * This file is the ASSEMBLER: it owns instance creation, the auth boundary,
  * and registration order. The behavior lives in focused modules under
- * routes/, each declaring its own paths and the capability it needs. The
- * registered route table is `app.printRoutes()`.
+ * routes/, each declaring its scope, its paths and the capability it needs;
+ * routeModules.ts finds them, so a new module needs no edit here. The
+ * registered route table is `app.printRoutes()`, once the app is ready.
  *
  * The web process may import @mcbot/core and @mcbot/schema only (ESLint boundary): status
  * comes from the same ServerInstance layer the bot uses, config writes
@@ -29,20 +30,7 @@ import {
 } from "./auth/capabilities.js";
 import { registerRateLimiting } from "./rateLimit.js";
 import { registerAuthRoutes } from "./routes/auth.js";
-import { registerMonitoringRoutes } from "./routes/monitoring.js";
-import { registerConfigRoutes } from "./routes/config.js";
-import { registerServerRoutes } from "./routes/servers.js";
-import { registerConsoleRoutes } from "./routes/console.js";
-import { registerBackupRoutes } from "./routes/backups.js";
-import { registerModConfigRoutes } from "./routes/modConfigs.js";
-import { registerRewardsRoutes } from "./routes/rewards.js";
-import { registerModRoutes } from "./routes/mods.js";
-import { registerUpgradeRoutes } from "./routes/upgrades.js";
-import { registerPruneRoutes } from "./routes/prune.js";
-import { registerAnalyticsRoutes } from "./routes/analytics.js";
-import { registerPlayerRoutes } from "./routes/players.js";
-import { registerSetupRoutes } from "./routes/setup.js";
-import { registerGuildConfigRoutes } from "./routes/guildConfig.js";
+import { routeModules } from "./routeModules.js";
 import { registerProbeRoutes } from "./status/metrics.js";
 import { registerStaticFrontend } from "./static.js";
 import { registerCsrfGuard } from "./csrf.js";
@@ -123,18 +111,7 @@ export function buildServer(): FastifyInstance {
     // Routing has already happened at this point, so req.params is populated
     // and a server-scoped rule can read it.
     api.addHook("onRequest", capabilityGate);
-    registerMonitoringRoutes(api); // status + audit — read-only
-    registerConfigRoutes(api);     // full schema-driven config editing
-    registerServerRoutes(api);     // start/stop/restart/backup, log tail
-    registerConsoleRoutes(api);    // live console: SSE relay + command input
-    registerBackupRoutes(api);     // archive index, streamed download, restore
-    registerModConfigRoutes(api);  // mod config editor: index, read, write, revert
-    registerRewardsRoutes(api);    // daily rewards: shared pool + per-server overrides
-    registerUpgradeRoutes(api);    // Minecraft version upgrade: start and progress
-    registerPruneRoutes(api);      // chunk pruning: scan, map, delete
-    registerModRoutes(api);        // mods: installed list, mutations, Modrinth browse
-    registerAnalyticsRoutes(api);  // uptime, activity, command usage: bot history
-    registerPlayerRoutes(api);     // player audit: searchable list, per-player detail
+    for (const mod of await routeModules("host")) mod.register(api);
   });
 
   // ── Guild-manager API ── any logged-in Discord user; each route checks
@@ -143,8 +120,7 @@ export function buildServer(): FastifyInstance {
   app.register(async (api) => {
     // onRequest for the same fail-closed reason as the sysadmin scope above.
     api.addHook("onRequest", requireSession);
-    registerSetupRoutes(api);       // channels/roles + the caller's guilds
-    registerGuildConfigRoutes(api); // read/write one guild's config block
+    for (const mod of await routeModules("guild")) mod.register(api);
   });
 
   // ── Unauthenticated probes ──

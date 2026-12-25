@@ -19,6 +19,7 @@
  * server, checked before anything is written), the shared file last.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { getServerIds } from "@mcbot/core/config.js";
 import {
@@ -193,3 +194,5 @@ export function registerRewardsRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerRewardsRoutes };

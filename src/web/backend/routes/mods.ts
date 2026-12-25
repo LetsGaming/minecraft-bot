@@ -23,6 +23,7 @@
  * project lookup (lookupProjectIcons) and the same proxy.
  */
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { MS } from "@mcbot/schema";
 import {
@@ -38,12 +39,10 @@ import {
   startModCompat,
   getModCompat,
   type InstalledMods,
-  type ModCompatJob,
 } from "@mcbot/core/utils/server/serverAccess.js";
 import {
   searchProjects,
   getProjectDetail,
-  lookupProjectIcons,
   ModrinthError,
   type ModSearchResult,
   type ModProjectDetail,
@@ -70,6 +69,7 @@ import {
 } from "./schemas.js";
 import { bustMods, ttlKey, lastKnownKey } from "./cacheKeys.js";
 import { capabilityProbe } from "./capabilityProbe.js";
+import { compatWithIcons, proxyIcon, withIcons } from "./modIcons.js";
 import { clampIntParam, flagParam } from "./query.js";
 import {
   OPERATION_FAILED,
@@ -115,39 +115,6 @@ function throwModrinth(err: unknown, where: string): never {
   }
   log.error("web", `${where} failed: ${errMsg(err)}`);
   throw new BadGateway(OPERATION_FAILED);
-}
-
-/** Rewrite a Modrinth icon URL to the same-origin proxy the CSP allows. */
-function proxyIcon(serverId: string, url: string | null): string | null {
-  if (!url) return null;
-  return `/api/servers/${encodeURIComponent(serverId)}/mods/icon?url=${encodeURIComponent(url)}`;
-}
-
-/**
- * Adds `iconUrl` (through the proxy) to every row whose project has an icon on
- * Modrinth. Rows without one keep their shape; the view shows initials then.
- */
-async function withIcons<T extends { slug: string }>(
-  serverId: string,
-  rows: readonly T[],
-): Promise<Array<T & { iconUrl?: string }>> {
-  if (rows.length === 0) return [...rows];
-  const icons = await lookupProjectIcons(rows.map((r) => r.slug)).catch((err: unknown) => {
-    log.debug("web", `Icon lookup for ${serverId} failed, rows go without icons: ${errMsg(err)}`);
-    return new Map<string, string>();
-  });
-  return rows.map((r) => {
-    const icon = proxyIcon(serverId, icons.get(r.slug.toLowerCase()) ?? null);
-    return icon ? { ...r, iconUrl: icon } : r;
-  });
-}
-
-async function compatWithIcons(serverId: string, job: ModCompatJob): Promise<ModCompatJob> {
-  const [partial, mods] = await Promise.all([
-    withIcons(serverId, job.partial),
-    job.mods ? withIcons(serverId, job.mods) : Promise.resolve(undefined),
-  ]);
-  return { ...job, partial, ...(mods ? { mods } : {}) };
 }
 
 export function registerModRoutes(app: FastifyInstance): void {
@@ -539,3 +506,5 @@ export function registerModRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerModRoutes };

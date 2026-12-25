@@ -33,9 +33,8 @@
     "src/schema/dailyRewards.ts": 769,
     "src/schema/rewardPatch.ts": 517,
     "src/web/backend/auth/auth.ts": 479,
-    "src/web/backend/routes/guildConfig.ts": 328,
-    "src/web/backend/routes/modConfigs.ts": 507,
-    "src/web/backend/routes/mods.ts": 541,
+    "src/web/backend/routes/modConfigs.ts": 329,
+    "src/web/backend/routes/mods.ts": 510,
     "src/web/backend/routes/schemas.ts": 393,
     "src/web/frontend/src/App.vue": 461,
     "src/web/frontend/src/components/mods/InstalledModsPanel.vue": 586,
@@ -522,8 +521,13 @@
       "maxComplexity": 2
     },
     "src/web/backend/routes/guildConfig.ts": {
-      "count": 4,
+      "count": 3,
       "maxLines": 173,
+      "maxComplexity": 12
+    },
+    "src/web/backend/routes/guildManagerLimits.ts": {
+      "count": 1,
+      "maxLines": 33,
       "maxComplexity": 12
     },
     "src/web/backend/routes/modConfigs.ts": {
@@ -573,7 +577,7 @@
     },
     "src/web/backend/server.ts": {
       "count": 1,
-      "maxLines": 108,
+      "maxLines": 96,
       "maxComplexity": 1
     },
     "src/web/backend/static.ts": {

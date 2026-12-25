@@ -20,6 +20,7 @@
  * is exactly when someone wants to know how long the server has been down.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import { MS } from "@mcbot/schema";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import {
@@ -220,3 +221,5 @@ export function registerAnalyticsRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerAnalyticsRoutes };

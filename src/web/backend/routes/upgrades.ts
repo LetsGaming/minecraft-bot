@@ -8,6 +8,7 @@
  * losing what happened since. Progress reads only need `server:read`.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import {
   supportsUpgrade,
@@ -121,3 +122,5 @@ export function registerUpgradeRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerUpgradeRoutes };

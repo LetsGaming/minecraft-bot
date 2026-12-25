@@ -10,6 +10,7 @@
  * so the page can explain a missing section instead of showing nothing.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { MS } from "@mcbot/schema";
 import { ANALYTICS_CAP_HOURS } from "@mcbot/schema/analytics.js";
@@ -222,3 +223,5 @@ export function registerPlayerRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerPlayerRoutes };
