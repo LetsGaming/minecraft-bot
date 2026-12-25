@@ -4,7 +4,7 @@ import { apiGet } from "../api";
 import { errorMessage } from "../utils/errorMessage";
 import { blankModel, seedModel, type FeatureModel } from "../utils/guildSetupModel";
 
-export function useGuildSeed(guildId: Ref<string>) {
+function useSeedState() {
   const defaultServer = ref<string | null>(null);
   // Writing is only possible once the block and the token read with it are in hand.
   const seeding = ref(false);
@@ -14,6 +14,12 @@ export function useGuildSeed(guildId: Ref<string>) {
   const token = { hash: "" };
   const model = ref<Record<string, FeatureModel>>(blankModel());
   const existingGuildBlock = ref<Record<string, unknown>>({});
+  return { defaultServer, seeding, seedError, seeded, conflicted, token, model, existingGuildBlock };
+}
+
+export function useGuildSeed(guildId: Ref<string>) {
+  const state = useSeedState();
+  const { defaultServer, seeding, seedError, seeded, conflicted, token, model, existingGuildBlock } = state;
 
   function clearSeed(): void {
     defaultServer.value = null;
@@ -57,10 +63,7 @@ export function useGuildSeed(guildId: Ref<string>) {
     }
   }
 
-  return {
-    defaultServer, seeding, seedError, seeded, conflicted, token, model, existingGuildBlock,
-    clearSeed, seedFromExisting,
-  };
+  return { ...state, clearSeed, seedFromExisting };
 }
 
 export type GuildSeed = ReturnType<typeof useGuildSeed>;
