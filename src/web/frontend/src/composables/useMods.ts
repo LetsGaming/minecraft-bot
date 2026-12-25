@@ -15,7 +15,7 @@ import type {
 } from "../api";
 
 /**
- * The Mods tab's data access — thin wrappers over the backend routes.
+ * The Mods tab's data access: thin wrappers over the backend routes.
  *
  * Deliberately stateless: the view owns the reactive state (there is one Mods
  * view at a time, so a module-level singleton like useCapabilities would buy
@@ -46,95 +46,56 @@ export const ENVIRONMENT_LABEL: Record<ModEnvironment, MessageKey> = {
   unknown: "mods.env.unknown",
 };
 
-export function useMods(serverId: () => string) {
-  function base(): string {
-    return `/api/servers/${enc(serverId())}/mods`;
-  }
-
-  function fetchInstalled(): Promise<InstalledMods> {
-    return apiGet<InstalledMods>(`${base()}/installed`);
-  }
-
-  function checkUpdates(refresh = false): Promise<ModUpdateCheck> {
-    return apiGet<ModUpdateCheck>(`${base()}/updates${refresh ? "?refresh=true" : ""}`);
-  }
-
-  function compatStart(mcVersion: string, refresh = false): Promise<ModCompatStarted> {
-    return apiSend<ModCompatStarted>("POST", `${base()}/compat`, {
-      mcVersion,
-      ...(refresh ? { refresh: true } : {}),
-    });
-  }
-
-  function compatPoll(jobId: string): Promise<ModCompatJob> {
-    return apiGet<ModCompatJob>(`${base()}/compat/${enc(jobId)}`);
-  }
-
-  function compatVersions(): Promise<{ versions: string[] }> {
-    return apiGet<{ versions: string[] }>(`${base()}/compat/versions`);
-  }
-
-  function applyUpdates(mcVersion?: string): Promise<ModApplyResult> {
-    return apiSend<ModApplyResult>("POST", `${base()}/updates`, mcVersion ? { mcVersion } : {});
-  }
-
-  function install(body: {
-    slug: string;
-    mcVersion?: string;
-    modLoader?: string;
-    versionId?: string;
-  }): Promise<ModAddResult> {
-    return apiSend<ModAddResult>("POST", base(), body);
-  }
-
-  function remove(slug: string): Promise<ModRemoveResult> {
-    return apiSend<ModRemoveResult>("DELETE", `${base()}/${enc(slug)}`);
-  }
-
-  /** Update one installed mod to its latest compatible build. */
-  function updateOne(slug: string): Promise<ModApplyResult> {
-    return apiSend<ModApplyResult>("POST", `${base()}/${enc(slug)}/update`, {});
-  }
-
-  /** Disable a mod without uninstalling it. Takes effect on the server's next start. */
-  function disable(slug: string): Promise<ModToggleResult> {
-    return apiSend<ModToggleResult>("POST", `${base()}/${enc(slug)}/disable`, {});
-  }
-
-  /** Re-enable a previously disabled mod. Takes effect on the server's next start. */
-  function enable(slug: string): Promise<ModToggleResult> {
-    return apiSend<ModToggleResult>("POST", `${base()}/${enc(slug)}/enable`, {});
-  }
-
+/** Reading: the installed list, the compatibility check and the catalogue. */
+function readRoutes(base: () => string) {
   function search(opts: SearchOptions): Promise<ModSearchResult> {
-    const qs = new URLSearchParams();
-    if (opts.query) qs.set("query", opts.query);
-    if (opts.sort) qs.set("sort", opts.sort);
-    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
-    if (opts.offset !== undefined) qs.set("offset", String(opts.offset));
-    if (opts.categories?.length) qs.set("categories", opts.categories.join(","));
-    if (opts.compatible === false) qs.set("compatible", "false");
-    if (opts.hideClientOnly === false) qs.set("hideClientOnly", "false");
-    return apiGet<ModSearchResult>(`${base()}/search?${qs.toString()}`);
-  }
-
-  function catalog(slug: string): Promise<ModProjectDetail> {
-    return apiGet<ModProjectDetail>(`${base()}/catalog/${enc(slug)}`);
+    return apiGet<ModSearchResult>(`${base()}/search?${searchParams(opts).toString()}`);
   }
 
   return {
-    fetchInstalled,
-    checkUpdates,
-    compatStart,
-    compatPoll,
-    compatVersions,
-    applyUpdates,
-    install,
-    remove,
-    updateOne,
-    disable,
-    enable,
+    fetchInstalled: (): Promise<InstalledMods> => apiGet<InstalledMods>(`${base()}/installed`),
+    checkUpdates: (refresh = false): Promise<ModUpdateCheck> =>
+      apiGet<ModUpdateCheck>(`${base()}/updates${refresh ? "?refresh=true" : ""}`),
+    compatStart: (mcVersion: string, refresh = false): Promise<ModCompatStarted> =>
+      apiSend<ModCompatStarted>("POST", `${base()}/compat`, { mcVersion, ...(refresh ? { refresh: true } : {}) }),
+    compatPoll: (jobId: string): Promise<ModCompatJob> => apiGet<ModCompatJob>(`${base()}/compat/${enc(jobId)}`),
+    compatVersions: (): Promise<{ versions: string[] }> => apiGet<{ versions: string[] }>(`${base()}/compat/versions`),
     search,
-    catalog,
+    catalog: (slug: string): Promise<ModProjectDetail> => apiGet<ModProjectDetail>(`${base()}/catalog/${enc(slug)}`),
   };
+}
+
+function searchParams(opts: SearchOptions): URLSearchParams {
+  const qs = new URLSearchParams();
+  if (opts.query) qs.set("query", opts.query);
+  if (opts.sort) qs.set("sort", opts.sort);
+  if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+  if (opts.offset !== undefined) qs.set("offset", String(opts.offset));
+  if (opts.categories?.length) qs.set("categories", opts.categories.join(","));
+  if (opts.compatible === false) qs.set("compatible", "false");
+  if (opts.hideClientOnly === false) qs.set("hideClientOnly", "false");
+  return qs;
+}
+
+/** Changing what is installed. */
+function writeRoutes(base: () => string) {
+  const post = (slug: string, action: string) => `${base()}/${enc(slug)}/${action}`;
+  return {
+    applyUpdates: (mcVersion?: string): Promise<ModApplyResult> =>
+      apiSend<ModApplyResult>("POST", `${base()}/updates`, mcVersion ? { mcVersion } : {}),
+    install: (body: { slug: string; mcVersion?: string; modLoader?: string; versionId?: string }): Promise<ModAddResult> =>
+      apiSend<ModAddResult>("POST", base(), body),
+    remove: (slug: string): Promise<ModRemoveResult> => apiSend<ModRemoveResult>("DELETE", `${base()}/${enc(slug)}`),
+    /** Update one installed mod to its latest compatible build. */
+    updateOne: (slug: string): Promise<ModApplyResult> => apiSend<ModApplyResult>("POST", post(slug, "update"), {}),
+    /** Disable a mod without uninstalling it. Takes effect on the server's next start. */
+    disable: (slug: string): Promise<ModToggleResult> => apiSend<ModToggleResult>("POST", post(slug, "disable"), {}),
+    /** Re-enable a previously disabled mod. Takes effect on the server's next start. */
+    enable: (slug: string): Promise<ModToggleResult> => apiSend<ModToggleResult>("POST", post(slug, "enable"), {}),
+  };
+}
+
+export function useMods(serverId: () => string) {
+  const base = (): string => `/api/servers/${enc(serverId())}/mods`;
+  return { ...readRoutes(base), ...writeRoutes(base) };
 }
