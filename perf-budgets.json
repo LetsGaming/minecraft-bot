@@ -1,0 +1,7 @@
+{
+  "//": "Limits for npm run perf:check, measured inside a 512 MB / 0.4 CPU container. docs/dev/baseline.md explains each number.",
+  "coldStartMs": 15000,
+  "idleRssMb": 215,
+  "peakRssMb": 270,
+  "routeP95Ms": 300
+}

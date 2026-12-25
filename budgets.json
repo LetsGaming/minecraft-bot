@@ -28,7 +28,6 @@
     "src/core/utils/server/wrapperContract.ts": 430,
     "src/core/utils/stores/dailyStore.ts": 385,
     "src/core/utils/stores/rewardsConfig.ts": 395,
-    "src/core/utils/stores/sessionStore.ts": 338,
     "src/schema/config.ts": 844,
     "src/schema/dailyRewards.ts": 766,
     "src/schema/rewardPatch.ts": 517,
@@ -439,11 +438,6 @@
       "count": 2,
       "maxLines": 57,
       "maxComplexity": 7
-    },
-    "src/core/utils/stores/sessionStore.ts": {
-      "count": 1,
-      "maxLines": 48,
-      "maxComplexity": 15
     },
     "src/core/utils/stores/uptimeTracker.ts": {
       "count": 1,

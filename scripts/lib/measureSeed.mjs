@@ -44,7 +44,9 @@ for (let i = 0; i < players; i++) {
     const joined = now - rand(60 * DAY) - HOUR;
     session.run(server, name.toLowerCase(), name, joined, joined + 60_000 + rand(4 * HOUR));
   }
-  link.run(String(200000000000000000n + BigInt(i)), name);
+  // The player whose detail page is timed stays unlinked: a linked player makes the
+  // dashboard ask Discord for a display name, and a measurement must not call out.
+  if (i !== 1) link.run(String(200000000000000000n + BigInt(i)), name);
   whitelist.run(name.toLowerCase(), name, "seed", "100000000000000001", new Date(now - rand(90 * DAY)).toISOString(), server);
 }
 

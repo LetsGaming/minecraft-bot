@@ -7,9 +7,13 @@
  * unreachable Minecraft server), on its own config, database and ports under data/agent-measure.
  * Routes that need the wrapper are therefore timed on their "server unreachable" path.
  *
- * Usage: node scripts/measure-resources.mjs [--json] [--no-build] [--players <n>] [--keep]
+ * --docker runs the same measurement inside the Dockerfile's builder stage, limited to 512 MB
+ * and 0.4 CPU, as a rough stand-in for a Raspberry Pi Zero 2 W (four slow cores, 512 MB).
+ *
+ * Usage: node scripts/measure-resources.mjs [--json] [--no-build] [--players <n>] [--keep] [--docker]
+ *                                          [--node-options "<flags>"]
  */
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { createServer } from "node:net";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -23,6 +27,8 @@ const flag = (name) => args.includes(name);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 
 const PLAYERS = Number(option("--players", "10000"));
+/** Node flags for the two measured processes, for example "--max-semi-space-size=2". */
+const NODE_FLAGS = option("--node-options", "");
 const SERVERS = ["s1", "s2", "s3"];
 const SAMPLES_PER_ROUTE = 20;
 const BURST_CONCURRENCY = 10;
@@ -30,8 +36,8 @@ const BURST_ROUNDS = 3;
 const IDLE_SETTLE_MS = 10_000;
 const START_TIMEOUT_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
-/** Streams, calls to Discord or Mojang, and the login redirect: not this process's response time. */
-const SKIPPED_ROUTE = /stream|events|download|\/auth\/|\/guilds|\/head|icon|\*/;
+/** Streams, calls to Discord, Mojang or Modrinth, and the login redirect: not this process's response time. */
+const SKIPPED_ROUTE = /stream|events|download|\/auth\/|\/guilds|\/head|icon|\/mods\/(catalog|search|compat\/versions)|\*/;
 const BOT_READY = /server\(s\) initialized/;
 
 const dataDir = path.join(root, "data", "agent-measure");
@@ -78,6 +84,7 @@ function prepare(port) {
     MCBOT_DEV_NO_AUTH: "1",
     WEBUI_PORT: String(port),
     WEBUI_SESSION_SECRET: randomBytes(32).toString("hex"),
+    ...(NODE_FLAGS ? { NODE_OPTIONS: NODE_FLAGS } : {}),
   };
 }
 
@@ -174,16 +181,39 @@ async function burst(base, routes) {
 
 const mb = (bytes) => Math.round((bytes / 1048576) * 10) / 10;
 
+const DOCKER_IMAGE = "mcbot-measure";
+const DOCKER_LIMITS = ["--memory", "512m", "--memory-swap", "512m", "--cpus", "0.4"];
+
+/**
+ * Build the Dockerfile's builder stage (Linux dependencies, compiled sources, these scripts)
+ * and run this script again inside it, under the limits.
+ */
+function runInDocker() {
+  const docker = (...cmd) => spawnSync("docker", cmd, { cwd: root, stdio: ["ignore", 2, 2] }).status ?? 1;
+  info("building the Docker builder stage");
+  if (docker("build", "--target", "builder", "-t", DOCKER_IMAGE, ".") !== 0) process.exit(1);
+  const inner = args.filter((a) => a !== "--docker" && a !== "--no-build");
+  const result = spawnSync(
+    "docker",
+    ["run", "--rm", ...DOCKER_LIMITS, "-e", "MEASURE_LIMITS=512 MB, 0.4 CPU", DOCKER_IMAGE, "node", "scripts/measure-resources.mjs", "--no-build", ...inner],
+    { stdio: "inherit" },
+  );
+  process.exit(result.status ?? 1);
+}
+
+function build() {
+  info("building src/bot and src/web");
+  execFileSync(process.execPath, [path.join(root, "scripts", "clean-stale-dist.mjs")], { cwd: root, stdio: "inherit" });
+  execFileSync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-b", "src/bot", "src/web"], { cwd: root, stdio: "inherit" });
+}
+
 async function main() {
-  if (!flag("--no-build")) {
-    info("building src/bot and src/web");
-    execFileSync(process.execPath, [path.join(root, "scripts", "clean-stale-dist.mjs")], { cwd: root, stdio: "inherit" });
-    execFileSync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-b", "src/bot", "src/web"], { cwd: root, stdio: "inherit" });
-  }
+  if (flag("--docker")) runInDocker();
+  if (!flag("--no-build")) build();
   const port = await freePort();
   const env = prepare(port);
   const base = `http://127.0.0.1:${port}`;
-  const node = (script, ...rest) => execFileSync(process.execPath, [path.join(root, "scripts", "lib", script), ...rest], { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const node = (script, ...rest) => execFileSync(process.execPath, [path.join(root, "scripts", "lib", script), ...rest], { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
 
   info(`seeding ${PLAYERS} players on ${SERVERS.length} servers`);
   node("measureSeed.mjs", String(PLAYERS), ...SERVERS);
@@ -212,8 +242,9 @@ async function main() {
     const peak = { bot: await memory(bot), web: await memory(web) };
 
     return {
-      platform: `${process.platform} ${process.arch} node ${process.version}`,
+      platform: `${process.platform} ${process.arch} node ${process.version}${process.env.MEASURE_LIMITS ? ` (container: ${process.env.MEASURE_LIMITS})` : ""}`,
       seeded: { players: PLAYERS, servers: SERVERS.length },
+      nodeOptions: NODE_FLAGS,
       coldStartMs: { bot: botStartMs, web: webStartMs },
       idleRssMb: { bot: mb(idle.bot.rss), web: mb(idle.web.rss), total: mb(idle.bot.rss + idle.web.rss) },
       peakRssMb: { bot: mb(peak.bot.peakRss), web: mb(peak.web.peakRss), total: mb(peak.bot.peakRss + peak.web.peakRss) },

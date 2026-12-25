@@ -42,6 +42,7 @@
     "budgets:update": "node scripts/check-budgets.mjs --update",
     "measure:code": "node scripts/measure-code.mjs",
     "measure:resources": "node scripts/measure-resources.mjs",
+    "perf:check": "node scripts/check-perf.mjs",
     "wire:sync": "node scripts/sync-wire.mjs",
     "wire:check": "node scripts/sync-wire.mjs --check",
     "bump-version": "node scripts/bump-version.mjs",

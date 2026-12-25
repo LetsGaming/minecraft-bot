@@ -15,6 +15,7 @@ project follows [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - **The reminder goes out at the exact 24-hour mark.** It used to wait for the next 5-minute check, so it was up to 5 minutes late. One timer is armed for the next cooldown that ends and re-armed on every change to the claim store; the 5-minute check stays as the backstop and runs 10 seconds after a start (`dailyReminderScheduler.ts`, `dailyStore.ts`: `onClaimedStoreChange`).
+- **The dashboard Players list reads the session history once per request, not twice.** The total number of matching players now comes from the same query as the page (`sessionStore.ts`: `listPlayerSummaries`).
 
 ### Fixed
 
