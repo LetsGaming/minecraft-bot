@@ -10,14 +10,14 @@ Options API, `<script setup>` files stay that way).
 ```
 src/web/frontend/src/
 ├── main.ts         App setup: tokens, density, PrimeVue preset, router
-├── router.ts       Hash routes, nav groups and gates, the leave guard
+├── router.ts       Hash routes, nav groups built from views/*.nav.ts, the leave guard
 ├── i18n.ts         t() and the English table (locales/en.ts)
 ├── tokens.css      Every raw colour and every scale; the only file with hex
 ├── statusTokens.ts Writes the status role colours from @mcbot/schema
 ├── preset.ts       PrimeVue preset built from var(--...) references
 ├── style.css       Base layer and the legacy --mc-* aliases
 ├── api.ts          apiGet / apiSend / handle<T>; every request goes through here
-├── views/          One per nav entry (Overview, Servers, Console, Analytics, Players, ...)
+├── views/          One per nav entry: <Name>View.vue plus <Name>View.nav.ts
 ├── components/
 │   ├── ui/         Shared building blocks (AppShell, EditorShell, StatusChip, ...)
 │   ├── schema/     The config editor's field renderer (SchemaField and friends)
@@ -41,11 +41,37 @@ is on the wrong side of the seam. Move it down.
 ## Routes and deep links
 
 [`router.ts`](../../../src/web/frontend/src/router.ts) uses hash history, so a
-link works behind any reverse proxy without server rewrites. `NAV_GROUPS` is
-the single list of pages: each entry has its group (Monitor, Manage, Admin),
-icon, path, gate (a capability, `sysadmin` or `guild`) and whether it is
-server-scoped. The sidebar, the phone drawer and the route table are all built
-from it, so a page cannot exist in one and be missing from the other.
+link works behind any reverse proxy without server rewrites. The pages come from
+the `views/*.nav.ts` files: the sidebar, the phone drawer, the route table and
+the shell's view list are all built from them, so a page cannot exist in one
+and be missing from the other.
+
+### Adding a page
+
+Create two files in `views/`. Nothing else needs an edit, apart from the label
+in `locales/en.ts`.
+
+```ts
+// src/web/frontend/src/views/WeatherView.nav.ts   (next to WeatherView.vue)
+import { routeText, type ViewNav } from "./viewNav";
+
+export default {
+  id: "weather",
+  group: "monitor",           // monitor, manage or admin
+  order: 45,                  // position in the group, lowest first
+  labelKey: "nav.weather",
+  icon: "pi pi-cloud",
+  gate: "server:read",        // a capability, "sysadmin" or "guild"
+  serverScoped: true,         // the route carries the server as its first param
+  path: "/weather/:server?/:day?",
+  props: ["activeServer"],    // which shared values the view takes as props
+  routeProps: ({ params }) => ({ day: routeText(params.day) }),
+} satisfies ViewNav;
+```
+
+[`views/viewNav.ts`](../../../src/web/frontend/src/views/viewNav.ts) documents
+every field. `tests/web/viewRegistry.test.ts` fails when a nav file has no
+component, or when two pages share an id, a path or a place in their group.
 
 - A server-scoped page carries the server in the path (`#/console/<server>`).
   The sidebar's server picker is a route push, so switching server goes through

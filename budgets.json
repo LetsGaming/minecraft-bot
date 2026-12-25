@@ -36,7 +36,7 @@
     "src/web/backend/routes/modConfigs.ts": 329,
     "src/web/backend/routes/mods.ts": 510,
     "src/web/backend/routes/schemas.ts": 393,
-    "src/web/frontend/src/App.vue": 461,
+    "src/web/frontend/src/App.vue": 411,
     "src/web/frontend/src/components/mods/InstalledModsPanel.vue": 586,
     "src/web/frontend/src/components/mods/ModCompatCheck.vue": 573,
     "src/web/frontend/src/components/PruneMap.vue": 502,
@@ -601,8 +601,8 @@
       "maxComplexity": 13
     },
     "src/web/frontend/src/App.vue": {
-      "count": 2,
-      "maxLines": 25,
+      "count": 1,
+      "maxLines": 17,
       "maxComplexity": 11
     },
     "src/web/frontend/src/components/mods/InstalledModsPanel.vue": {

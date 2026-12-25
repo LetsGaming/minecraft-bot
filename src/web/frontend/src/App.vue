@@ -100,63 +100,30 @@ import {
   serverOf,
   type NavEntry,
   type NavId,
+  type RegisteredView,
   type RoutePatch,
 } from "./router";
+import type { ViewContext } from "./views/viewNav";
 import { relativeAgeLong } from "./utils/time";
 import { t } from "./i18n";
-import OverviewView from "./views/OverviewView.vue";
-import StatusView from "./views/StatusView.vue";
-import ConsoleView from "./views/ConsoleView.vue";
-import BackupsView from "./views/BackupsView.vue";
-import ModConfigView from "./views/ModConfigView.vue";
-import RewardsView from "./views/RewardsView.vue";
-import UpgradeView from "./views/UpgradeView.vue";
-import PruneView from "./views/PruneView.vue";
-import ModsView from "./views/ModsView.vue";
-import GuildsView from "./views/GuildsView.vue";
-import CommandsView from "./views/CommandsView.vue";
-import AppearanceView from "./views/AppearanceView.vue";
-import ConfigView from "./views/ConfigView.vue";
-import AuditView from "./views/AuditView.vue";
-import AnalyticsView from "./views/AnalyticsView.vue";
-import PlayersView from "./views/PlayersView.vue";
-
-/** Props a view can receive, picked off one shared context per view. */
-interface AppViewContext {
-  serverIds: string[];
-  activeServer: string;
-  sysadmin: boolean;
-}
-
-interface ViewEntry {
+interface ViewEntry extends Pick<RegisteredView, "props" | "keepMounted" | "routeProps"> {
   component: Component;
-  /** Which keys of AppViewContext this view takes as props. */
-  props?: Array<keyof AppViewContext>;
-  keepMounted?: boolean;
 }
 
-const VIEWS: Record<NavId, ViewEntry> = {
-  overview: { component: markRaw(OverviewView) },
-  analytics: { component: markRaw(AnalyticsView), props: ["serverIds", "activeServer"] },
-  players: { component: markRaw(PlayersView), props: ["serverIds", "activeServer"] },
-  console: { component: markRaw(ConsoleView), props: ["serverIds", "activeServer"] },
-  audit: { component: markRaw(AuditView) },
-  servers: { component: markRaw(StatusView), props: ["activeServer"], keepMounted: true },
-  backups: { component: markRaw(BackupsView), props: ["serverIds", "activeServer"] },
-  mods: { component: markRaw(ModsView), props: ["activeServer"] },
-  upgrade: { component: markRaw(UpgradeView), props: ["activeServer"] },
-  prune: { component: markRaw(PruneView), props: ["activeServer"] },
-  modconfig: { component: markRaw(ModConfigView), props: ["serverIds", "activeServer"] },
-  rewards: { component: markRaw(RewardsView), props: ["serverIds"] },
-  config: { component: markRaw(ConfigView) },
-  commands: { component: markRaw(CommandsView) },
-  appearance: { component: markRaw(AppearanceView) },
-  guilds: { component: markRaw(GuildsView), props: ["sysadmin"] },
-};
+const VIEW_FILES = import.meta.glob<{ default: Component }>("./views/*View.vue", { eager: true });
 
-function queryText(value: unknown): string {
-  return typeof value === "string" ? value : "";
+function componentOf(view: RegisteredView): Component {
+  const mod = VIEW_FILES[`./views/${view.file}.vue`];
+  if (!mod) throw new Error(`views/${view.file}.nav.ts has no ${view.file}.vue next to it.`);
+  return markRaw(mod.default);
 }
+
+const VIEWS: Record<NavId, ViewEntry> = Object.fromEntries(
+  NAV_ENTRIES.map((view) => [
+    view.id,
+    { component: componentOf(view), props: view.props, keepMounted: view.keepMounted, routeProps: view.routeProps },
+  ]),
+);
 
 export default defineComponent({
   name: "App",
@@ -227,7 +194,7 @@ export default defineComponent({
       })).filter((group) => group.items.length > 0);
     },
     /** The one source every view's props are picked from, see viewProps. */
-    viewContext(): AppViewContext {
+    viewContext(): ViewContext {
       return {
         serverIds: this.servers.map((s) => s.id),
         activeServer: this.activeServer,
@@ -378,28 +345,11 @@ export default defineComponent({
     /** This view's declared props plus the route state it owns. */
     viewProps(id: NavId): Record<string, unknown> {
       const ctx = this.viewContext;
+      const view = this.views[id]!;
       const out: Record<string, unknown> = {};
-      for (const key of this.views[id].props ?? []) out[key] = ctx[key];
+      for (const key of view.props ?? []) out[key] = ctx[key];
       if (id !== this.activeTab) return out;
-      const { params, query } = this.$route;
-      if (id === "mods") {
-        out.check = queryText(query.check);
-        out.filter = queryText(query.filter);
-      } else if (id === "analytics") {
-        out.tab = queryText(params.tab);
-      } else if (id === "players") {
-        out.player = queryText(params.player);
-      } else if (id === "modconfig") {
-        out.fileId = queryText(params.fileId);
-      } else if (id === "rewards") {
-        out.server = queryText(params.server);
-      } else if (id === "config") {
-        out.raw = params.mode === "raw";
-        out.q = queryText(query.q);
-      } else if (id === "guilds") {
-        out.guildId = queryText(params.guildId);
-      }
-      return out;
+      return { ...out, ...view.routeProps?.(this.$route) };
     },
   },
 });
