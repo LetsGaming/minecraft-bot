@@ -58,6 +58,16 @@ export function lookupItem(catalog: ItemCatalog | null, item: string): CatalogIt
   return id && catalog ? catalog.byId.get(id) : undefined;
 }
 
+/** How well an item matches, lower being better, or -1 when it does not. */
+function matchScore(item: CatalogItem, q: string, qId: string): number {
+  const name = item.name.toLowerCase();
+  if (item.id === qId) return 0;
+  if (name === q) return 1;
+  if (name.startsWith(q) || item.id.startsWith(qId)) return 2;
+  if (name.split(/[\s']+/).some((w) => w.startsWith(q))) return 3;
+  return name.includes(q) || item.id.includes(qId) ? 4 : -1;
+}
+
 /**
  * Items matching a query, best first: an exact id, then names and ids that
  * start with it, then any word that starts with it, then anything containing it.
@@ -68,13 +78,7 @@ export function searchItems(catalog: ItemCatalog, query: string, limit = 30): Ca
   const qId = q.replace(/\s+/g, "_");
   const scored: Array<[number, CatalogItem]> = [];
   for (const item of catalog.items) {
-    const name = item.name.toLowerCase();
-    let score = -1;
-    if (item.id === qId) score = 0;
-    else if (name === q) score = 1;
-    else if (name.startsWith(q) || item.id.startsWith(qId)) score = 2;
-    else if (name.split(/[\s']+/).some((w) => w.startsWith(q))) score = 3;
-    else if (name.includes(q) || item.id.includes(qId)) score = 4;
+    const score = matchScore(item, q, qId);
     if (score >= 0) scored.push([score, item]);
   }
   scored.sort((a, b) => a[0] - b[0] || a[1].name.length - b[1].name.length || a[1].name.localeCompare(b[1].name));
