@@ -48,7 +48,7 @@ function listPatchLines(patch: ListPatch, indent: string): string {
   return `{\n${parts.join(",\n")}\n${indent}}`;
 }
 
-/** The override as readable JSON: one entry or set per line. */
+/** The streak part of an override: removed days first, then the patched days in day order. */
 function streakPatchLines(streak: NonNullable<OverridePool["streakBonuses"]>): string {
   const inner: string[] = [];
   if (streak.removeDays?.length) inner.push(`    "removeDays": ${JSON.stringify(streak.removeDays)}`);
