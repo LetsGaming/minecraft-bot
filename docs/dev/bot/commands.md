@@ -59,6 +59,7 @@ What the pieces buy you:
   `{ defer: false }` if you must reply immediately yourself.
 - **`requireServerAdmin(...)`**, wrapped *inside* `withErrorHandling`, is the
   admin gate. It fails closed.
+- **`serverOption` and `playerOption(description)`** from `commands/shared/options.ts` declare the two options most commands share: `.addStringOption(serverOption)`. Use them instead of spelling the option out again.
 - **Autocomplete is free for known option names.** An option literally named
   `server` with `.setAutocomplete(true)` gets server-ID autocomplete, handled
   centrally in `index.ts`. Options named `player`, `player1`, `player2` get

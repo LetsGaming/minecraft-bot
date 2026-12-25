@@ -392,6 +392,27 @@ function parseListPatch(raw: unknown, where: string, max: number, weighted: bool
   return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
+/** The two chance fields, which a shared pool and an override hold in the same form. */
+function parseChances(
+  raw: Record<string, unknown>,
+  pool: { bonusChance?: number; tierChances?: TierChances },
+  errors: string[],
+): void {
+  if (raw.bonusChance !== undefined) {
+    const chance = raw.bonusChance;
+    if (typeof chance !== "number" || !Number.isFinite(chance) || chance < 0 || chance > 100) {
+      errors.push("bonusChance: must be a number from 0 to 100");
+    } else {
+      pool.bonusChance = chance;
+    }
+  }
+
+  if (raw.tierChances !== undefined) {
+    const chances = parseTierChances(raw.tierChances, errors);
+    if (chances) pool.tierChances = chances;
+  }
+}
+
 /**
  * Check a reward document. `shared` requires the item pool (every server
  * falls back to it); an override may leave any field out.
@@ -441,19 +462,7 @@ export function parseRewardPool(raw: unknown, kind: "shared" | "override"): Rewa
     }
   }
 
-  if (raw.bonusChance !== undefined) {
-    const chance = raw.bonusChance;
-    if (typeof chance !== "number" || !Number.isFinite(chance) || chance < 0 || chance > 100) {
-      errors.push("bonusChance: must be a number from 0 to 100");
-    } else {
-      pool.bonusChance = chance;
-    }
-  }
-
-  if (raw.tierChances !== undefined) {
-    const chances = parseTierChances(raw.tierChances, errors);
-    if (chances) pool.tierChances = chances;
-  }
+  parseChances(raw, pool, errors);
 
   return { pool, errors };
 }
@@ -533,19 +542,7 @@ export function parseOverridePool(raw: unknown): OverridePoolParse {
     }
   }
 
-  if (raw.bonusChance !== undefined) {
-    const chance = raw.bonusChance;
-    if (typeof chance !== "number" || !Number.isFinite(chance) || chance < 0 || chance > 100) {
-      errors.push("bonusChance: must be a number from 0 to 100");
-    } else {
-      pool.bonusChance = chance;
-    }
-  }
-
-  if (raw.tierChances !== undefined) {
-    const chances = parseTierChances(raw.tierChances, errors);
-    if (chances) pool.tierChances = chances;
-  }
+  parseChances(raw, pool, errors);
 
   return { pool, errors };
 }

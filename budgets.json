@@ -30,7 +30,7 @@
     "src/core/utils/stores/rewardsConfig.ts": 395,
     "src/core/utils/stores/sessionStore.ts": 338,
     "src/schema/config.ts": 844,
-    "src/schema/dailyRewards.ts": 769,
+    "src/schema/dailyRewards.ts": 766,
     "src/schema/rewardPatch.ts": 517,
     "src/web/backend/auth/auth.ts": 479,
     "src/web/backend/routes/modConfigs.ts": 329,
@@ -154,11 +154,6 @@
       "count": 1,
       "maxLines": 51,
       "maxComplexity": 5
-    },
-    "src/bot/commands/stats/stats.ts": {
-      "count": 1,
-      "maxLines": 50,
-      "maxComplexity": 11
     },
     "src/bot/index.ts": {
       "count": 2,
@@ -801,5 +796,5 @@
       "maxComplexity": 13
     }
   },
-  "clones": 18
+  "clones": 13
 }
