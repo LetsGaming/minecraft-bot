@@ -17,12 +17,12 @@
     "src/web"
   ],
   "scripts": {
-    "build": "npm run schema:generate && tsc -b src/bot",
-    "build:web": "npm run build --workspace=@mcbot/web",
-    "build:all": "npm run schema:generate && tsc -b src/bot src/web && npm run build:frontend --workspace=@mcbot/web",
+    "build": "node scripts/clean-stale-dist.mjs && npm run schema:generate && tsc -b src/bot",
+    "build:web": "node scripts/clean-stale-dist.mjs && npm run build --workspace=@mcbot/web",
+    "build:all": "node scripts/clean-stale-dist.mjs && npm run schema:generate && tsc -b src/bot src/web && npm run build:frontend --workspace=@mcbot/web",
     "start": "node --enable-source-maps src/bot/dist/index.js",
     "start:web": "node --enable-source-maps src/web/dist/backend/index.js",
-    "dev": "tsc -b src/bot src/web --watch",
+    "dev": "node scripts/clean-stale-dist.mjs && tsc -b src/bot src/web --watch",
     "typecheck": "tsc -b src/bot src/web && npm run typecheck:frontend --workspace=@mcbot/web",
     "lint": "eslint src --max-warnings 0 && node scripts/check-frontend.mjs",
     "frontend:check": "node scripts/check-frontend.mjs",

@@ -4,6 +4,11 @@ Commands are auto-discovered: any file under `src/bot/commands/` (except
 `middleware.ts`) that exports `data` and `execute` is loaded and registered at
 startup. There is no central registry to edit.
 
+The loader reads the compiled directory, and `tsc` never deletes the output of a removed
+source file. Every `npm run build*`, `npm run dev` and `dev-up.mjs` therefore runs
+`scripts/clean-stale-dist.mjs` first, which deletes compiled files whose source is gone. The
+same holds for route modules and bot features.
+
 Categories are directories: `admin/`, `info/`, `stats/`, `server/`,
 `moderation/`, `connection/`, `general/`. `shared/` holds helpers several
 commands use, not commands. (`communication/` exists only for in-game

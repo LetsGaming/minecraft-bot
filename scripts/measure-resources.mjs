@@ -177,6 +177,7 @@ const mb = (bytes) => Math.round((bytes / 1048576) * 10) / 10;
 async function main() {
   if (!flag("--no-build")) {
     info("building src/bot and src/web");
+    execFileSync(process.execPath, [path.join(root, "scripts", "clean-stale-dist.mjs")], { cwd: root, stdio: "inherit" });
     execFileSync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-b", "src/bot", "src/web"], { cwd: root, stdio: "inherit" });
   }
   const port = await freePort();
