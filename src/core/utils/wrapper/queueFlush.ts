@@ -42,6 +42,14 @@ export interface FlushResult {
   skipped: number;
 }
 
+/**
+ * Which held edits a caller may see and act on. A flush or preview started by a person
+ * passes theirs, so an edit they may not open stays queued and out of the answer; the
+ * automatic flush passes none and handles everything.
+ */
+export type QueuedEditFilter = (edit: QueuedEdit) => boolean;
+const allowAll: QueuedEditFilter = () => true;
+
 type ConfigRead = Awaited<ReturnType<typeof readConfigFile>>;
 
 /** What a flush or a preview may do with one file's queued edits. */
@@ -99,14 +107,11 @@ function groupByFile(edits: QueuedEdit[]): Map<string, QueuedEdit[]> {
  * applied stays queued and the next flush re-plans it against a fresher read,
  * which is exactly where a genuine conflict surfaces.
  */
-export async function flushQueuedEdits(
-  serverId: string,
-  author: FlushAuthor,
-): Promise<FlushResult> {
+export async function flushQueuedEdits(serverId: string, author: FlushAuthor, allow: QueuedEditFilter = allowAll): Promise<FlushResult> {
   const server = getServerInstance(serverId);
   if (!server) return { applied: 0, conflicts: [], files: 0, skipped: 0 };
 
-  const pending = pendingForServer(serverId);
+  const pending = pendingForServer(serverId).filter(allow);
   if (pending.length === 0) return { applied: 0, conflicts: [], files: 0, skipped: 0 };
 
   const byFile = groupByFile(pending);
@@ -199,6 +204,7 @@ export async function flushQueuedEdits(
  */
 export async function previewQueuedEdits(
   serverId: string,
+  allow: QueuedEditFilter = allowAll,
 ): Promise<{
   conflicts: EditConflict[];
   ready: number;
@@ -214,7 +220,7 @@ export async function previewQueuedEdits(
   let unreadable = 0;
   let readOnly = 0;
 
-  for (const [fileId, queued] of groupByFile(pendingForServer(serverId))) {
+  for (const [fileId, queued] of groupByFile(pendingForServer(serverId).filter(allow))) {
     const filePlan = await planFile(server, fileId, queued);
     if (filePlan.kind === "unreadable") {
       // Cannot say anything about this file yet; the wrapper is still away.

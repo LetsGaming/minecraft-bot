@@ -446,7 +446,7 @@
     },
     "src/core/utils/wrapper/queueFlush.ts": {
       "count": 1,
-      "maxLines": 89,
+      "maxLines": 86,
       "maxComplexity": 11
     },
     "src/schema/dailyRewards.ts": {

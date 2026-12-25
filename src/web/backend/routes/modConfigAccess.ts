@@ -22,7 +22,7 @@ import { log } from "@mcbot/core/utils/logger.js";
 import { readThrough, recall } from "@mcbot/core/utils/wrapper/lastKnown.js";
 import { cached } from "@mcbot/core/utils/cache.js";
 import type { QueuedWriteResult } from "@mcbot/schema/contract.js";
-import { queueEdits } from "@mcbot/core/utils/stores/queuedEdits.js";
+import { queueEdits, type QueuedEdit } from "@mcbot/core/utils/stores/queuedEdits.js";
 import { lastKnownKey, ttlKey } from "./cacheKeys.js";
 import { wrapperCall, type ConfiguredServer } from "./support.js";
 
@@ -216,6 +216,22 @@ export function queueFromCache(
  * data they are then forbidden to act on. Any other failure, or no cached copy
  * to base the edit on, rethrows.
  */
+/**
+ * Which held edits this request may see, send, re-base or drop. A sysadmin: all of them.
+ * Anyone else: every edit to an ordinary file, and in a {@link holdsSecrets} file only the
+ * edits they queued themselves, and only behind a wrapper that redacts. A held edit carries
+ * its values in the clear, so the redaction that protects a read does not cover it.
+ */
+export async function heldEditAccess(
+  req: FastifyRequest,
+  server: ConfiguredServer,
+): Promise<(edit: QueuedEdit) => boolean> {
+  if (requestIsSysadmin(req)) return () => true;
+  const maySecret = await mayTouchSecretFiles(req, server);
+  const { uid } = currentSession(req);
+  return (edit) => !holdsSecrets(edit.relPath) || (maySecret && edit.byId === uid);
+}
+
 export async function queueWhileUnreachable(
   err: unknown,
   req: FastifyRequest,
