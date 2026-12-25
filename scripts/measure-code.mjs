@@ -21,6 +21,7 @@ export const LIMITS = { ts: 300, vue: 400, functionLines: 50, complexity: 10 };
 export const EXEMPT = [
   "src/schema/wire/types.ts",
   "src/schema/minecraftItems.ts",
+  "src/core/utils/minecraft/itemNamesDe.ts",
   "src/core/locales/",
   "src/web/frontend/src/locales/",
 ];

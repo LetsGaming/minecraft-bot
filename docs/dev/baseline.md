@@ -21,7 +21,7 @@ Add `-- --json` to either for the full detail (every oversized file, every route
 | total | 522 | 91,351 | 80,559 |
 
 "Hand-written" leaves out the generated and pure data files: `src/schema/wire/types.ts`,
-`src/schema/minecraftItems.ts` and the locale tables.
+`src/schema/minecraftItems.ts`, `src/core/utils/minecraft/itemNamesDe.ts` and the locale tables.
 
 | Measure | Limit | Over the limit |
 |---|---|---|

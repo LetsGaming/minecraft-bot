@@ -18,7 +18,6 @@
     "src/core/db/migrations.ts": 379,
     "src/core/utils/configfmt/toml.ts": 361,
     "src/core/utils/minecraft/dailyClaim.ts": 314,
-    "src/core/utils/minecraft/itemNamesDe.ts": 353,
     "src/core/utils/minecraft/snapshotUtils.ts": 415,
     "src/core/utils/minecraft/statUtils.ts": 460,
     "src/core/utils/modrinth.ts": 457,
