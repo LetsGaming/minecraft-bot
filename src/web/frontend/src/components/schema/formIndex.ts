@@ -17,12 +17,10 @@ import {
   type JsonSchemaNode,
 } from "./schemaField";
 
+export { fieldProblem, type FieldProblem } from "./fieldProblem";
+
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function hasType(node: JsonSchemaNode, t: string): boolean {
-  return Array.isArray(node.type) ? node.type.includes(t) : node.type === t;
 }
 
 /** Title, help and effect of a property. They may sit beside a `$ref`, so the outer node is read first. */
@@ -86,25 +84,64 @@ function walkOne(
   const kind = classifyField(node, defs);
   const leaf = kind !== "object" && kind !== "map" && kind !== "array";
   out.push({ path, label: text.title ?? fallbackLabel, description: text.description, kind, leaf, node, value });
-  if (kind === "object") {
-    const record = isPlainRecord(value) ? value : {};
-    for (const [key, child] of Object.entries(node.properties ?? {})) {
-      walkOne(child, key, humanizeKey(key), [...path, key], record[key], defs, options, out);
-    }
-  } else if (kind === "map") {
-    const record = isPlainRecord(value) ? value : {};
-    const valueSchema = mapValueSchema(node, defs);
-    for (const key of Object.keys(record)) {
-      const label = options.entryLabel?.(name, key) ?? key;
-      walkOne(valueSchema, key, label, [...path, key], record[key], defs, options, out);
-    }
-  } else if (kind === "array") {
-    const items = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
-    const itemSchema = arrayItemSchema(node, defs);
-    items.forEach((item, i) => {
-      walkOne(itemSchema, String(i), `#${i + 1}`, [...path, String(i)], item, defs, options, out);
-    });
+  for (const child of childrenOf({ node, kind, name, value, defs, options })) {
+    walkOne(child.schema, child.name, child.label, [...path, child.name], child.value, defs, options, out);
   }
+}
+
+interface Child {
+  schema: unknown;
+  name: string;
+  label: string;
+  value: unknown;
+}
+
+interface Parent {
+  node: JsonSchemaNode;
+  kind: FieldKind;
+  name: string;
+  value: unknown;
+  defs: Definitions;
+  options: WalkOptions;
+}
+
+function objectChildren({ node, value }: Parent): Child[] {
+  const record = isPlainRecord(value) ? value : {};
+  return Object.entries(node.properties ?? {}).map(([key, schema]) => ({
+    schema,
+    name: key,
+    label: humanizeKey(key),
+    value: record[key],
+  }));
+}
+
+function mapChildren({ node, name, value, defs, options }: Parent): Child[] {
+  const record = isPlainRecord(value) ? value : {};
+  const schema = mapValueSchema(node, defs);
+  return Object.keys(record).map((key) => ({
+    schema,
+    name: key,
+    label: options.entryLabel?.(name, key) ?? key,
+    value: record[key],
+  }));
+}
+
+/** A single value where a list is expected counts as a list of one. */
+function asItems(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  return value === undefined || value === null ? [] : [value];
+}
+
+function arrayChildren({ node, value, defs }: Parent): Child[] {
+  const schema = arrayItemSchema(node, defs);
+  return asItems(value).map((item, i) => ({ schema, name: String(i), label: `#${i + 1}`, value: item }));
+}
+
+/** The fields nested under one field; a field with one control has none. */
+function childrenOf(parent: Parent): Child[] {
+  if (parent.kind === "object") return objectChildren(parent);
+  if (parent.kind === "map") return mapChildren(parent);
+  return parent.kind === "array" ? arrayChildren(parent) : [];
 }
 
 export const pathKeyOf = (path: readonly string[]): string => JSON.stringify(path);
@@ -141,34 +178,6 @@ export function filterFields(entries: readonly FieldEntry[], query: string): Fie
     return false;
   };
   return { active: true, isVisible, count: entries.filter((e) => e.leaf && isVisible(e.path)).length };
-}
-
-export interface FieldProblem {
-  key: "field.belowMin" | "field.aboveMax" | "field.notAbove" | "field.notBelow" | "field.notInteger" | "field.pattern";
-  vars: Record<string, string | number>;
-}
-
-/** What is wrong with a value by its own schema node, before the server sees it. */
-export function fieldProblem(node: JsonSchemaNode, value: unknown): FieldProblem | null {
-  if (typeof value === "number") {
-    if (hasType(node, "integer") && !Number.isInteger(value)) return { key: "field.notInteger", vars: {} };
-    if (node.minimum !== undefined && value < node.minimum) return { key: "field.belowMin", vars: { min: node.minimum } };
-    if (node.exclusiveMinimum !== undefined && value <= node.exclusiveMinimum) {
-      return { key: "field.notAbove", vars: { min: node.exclusiveMinimum } };
-    }
-    if (node.maximum !== undefined && value > node.maximum) return { key: "field.aboveMax", vars: { max: node.maximum } };
-    if (node.exclusiveMaximum !== undefined && value >= node.exclusiveMaximum) {
-      return { key: "field.notBelow", vars: { max: node.exclusiveMaximum } };
-    }
-  }
-  if (typeof value === "string" && value !== "" && node.pattern) {
-    try {
-      if (!new RegExp(node.pattern).test(value)) return { key: "field.pattern", vars: { pattern: node.pattern } };
-    } catch {
-      return null;
-    }
-  }
-  return null;
 }
 
 export interface AttachedErrors {
