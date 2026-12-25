@@ -32,6 +32,18 @@ function frontendDir(): string {
   return path.resolve(here, "..", "frontend");
 }
 
+/** The file that answers this URL, the SPA's index for an unknown path, or null outside the build. */
+function assetFor(dir: string, url: string): string | null {
+  // Path traversal guard: resolve and require the dir prefix.
+  const urlPath = url.split("?")[0] ?? "/";
+  const rel = urlPath === "/" ? "index.html" : urlPath.slice(1);
+  const file = path.resolve(dir, rel);
+  if (!file.startsWith(dir + path.sep) && file !== path.resolve(dir, "index.html")) return null;
+  return fs.existsSync(file) && fs.statSync(file).isFile()
+    ? file
+    : path.resolve(dir, "index.html"); // SPA fallback
+}
+
 export function registerStaticFrontend(app: FastifyInstance): void {
   // ── Static frontend (everything unmatched) ──
   app.setNotFoundHandler(async (req, reply) => {
@@ -41,16 +53,8 @@ export function registerStaticFrontend(app: FastifyInstance): void {
       });
     }
     const dir = frontendDir();
-    // Path traversal guard: resolve and require the dir prefix.
-    const urlPath = req.url.split("?")[0] ?? "/";
-    const rel = urlPath === "/" ? "index.html" : urlPath.slice(1);
-    const file = path.resolve(dir, rel);
-    if (!file.startsWith(dir + path.sep) && file !== path.resolve(dir, "index.html")) {
-      return reply.code(404).send({ error: "Not found." });
-    }
-    const target = fs.existsSync(file) && fs.statSync(file).isFile()
-      ? file
-      : path.resolve(dir, "index.html"); // SPA fallback
+    const target = assetFor(dir, req.url);
+    if (target === null) return reply.code(404).send({ error: "Not found." });
     if (!fs.existsSync(target)) {
       return reply
         .code(503)

@@ -35,33 +35,55 @@ export function normalizeAddress(address: string): string {
     : address;
 }
 
+/** Add one IP, CIDR range or alias to the list; false when the entry is malformed. */
+function addEntry(list: net.BlockList, raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const entry = raw.trim();
+  const alias = ALIASES[entry];
+  if (alias) {
+    for (const [net_, prefix, family] of alias) list.addSubnet(net_, prefix, family);
+    return true;
+  }
+  return addAddressOrRange(list, entry);
+}
+
+function addAddressOrRange(list: net.BlockList, entry: string): boolean {
+  const [address, prefix, ...rest] = entry.split("/");
+  const family = net.isIP(address ?? "");
+  if (family === 0 || rest.length > 0) return false;
+  const type = family === 4 ? "ipv4" : "ipv6";
+  if (prefix === undefined) {
+    list.addAddress(address!, type);
+    return true;
+  }
+  if (!/^\d+$/.test(prefix) || Number(prefix) > (family === 4 ? 32 : 128)) return false;
+  list.addSubnet(address!, Number(prefix), type);
+  return true;
+}
+
 /** Compile a list of IPs, CIDR ranges and aliases; null when any entry is malformed. */
 function compileList(entries: unknown[]): Matcher | null {
   const list = new net.BlockList();
   for (const raw of entries) {
-    if (typeof raw !== "string") return null;
-    const entry = raw.trim();
-    const alias = ALIASES[entry];
-    if (alias) {
-      for (const [net_, prefix, family] of alias) list.addSubnet(net_, prefix, family);
-      continue;
-    }
-    const [address, prefix, ...rest] = entry.split("/");
-    const family = net.isIP(address ?? "");
-    if (family === 0 || rest.length > 0) return null;
-    const type = family === 4 ? "ipv4" : "ipv6";
-    if (prefix === undefined) {
-      list.addAddress(address!, type);
-    } else {
-      if (!/^\d+$/.test(prefix) || Number(prefix) > (family === 4 ? 32 : 128)) return null;
-      list.addSubnet(address!, Number(prefix), type);
-    }
+    if (!addEntry(list, raw)) return null;
   }
   return (address) => {
     const normalized = normalizeAddress(address);
     const family = net.isIP(normalized);
     return family !== 0 && list.check(normalized, family === 4 ? "ipv4" : "ipv6");
   };
+}
+
+function listMatcher(entries: unknown[]): Matcher {
+  try {
+    return compileList(entries) ?? NEVER;
+  } catch {
+    return NEVER;
+  }
+}
+
+function isHopCount(raw: unknown): raw is number {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= MAX_HOPS;
 }
 
 /**
@@ -71,18 +93,9 @@ function compileList(entries: unknown[]): Matcher | null {
  * Anything else, or anything that throws, trusts nothing.
  */
 export function parseTrustProxy(raw: unknown): Matcher {
-  if (raw === undefined || raw === null || raw === false) return NEVER;
   if (raw === true) return ALWAYS;
-  if (typeof raw === "number") {
-    if (Number.isInteger(raw) && raw >= 1 && raw <= MAX_HOPS) return (_a, hop) => hop < raw;
-  } else if (Array.isArray(raw) && raw.length > 0) {
-    try {
-      const matcher = compileList(raw);
-      if (matcher) return matcher;
-    } catch {
-      /* fall through to the safe default */
-    }
-  }
+  if (isHopCount(raw)) return (_a, hop) => hop < raw;
+  if (Array.isArray(raw) && raw.length > 0) return listMatcher(raw);
   return NEVER;
 }
 

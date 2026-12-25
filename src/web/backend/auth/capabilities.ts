@@ -34,13 +34,12 @@
  * user. This is a boundary between dashboard users; the capability floor
  * (SCRIPT_MAP, SAFE_ARG, path containment) lives in the wrapper.
  */
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyRequest } from "fastify";
 import { loadConfig } from "@mcbot/core/config.js";
 import {
   ALL_SERVERS,
   GRANTABLE_CAPABILITIES,
   hasCapability,
-  isCapability,
   resolveCapabilities,
   type Capability,
   type CapabilityGrants,
@@ -48,6 +47,8 @@ import {
 } from "@mcbot/schema/capabilities.js";
 import { Forbidden } from "../errors.js";
 import { currentSession, isSysadmin, type Session } from "./auth.js";
+
+export { assertCapabilitiesDeclared } from "./routeRules.js";
 
 /**
  * How a route's capability is checked.
@@ -223,53 +224,6 @@ function deniedMessage(capability: Capability, serverId?: string): string {
   return serverId
     ? `You don't have "${capability}" on this server.`
     : `You don't have "${capability}".`;
-}
-
-/**
- * RBAC-03, refuse to boot if a host-scope route declares no capability.
- *
- * Register this inside the host scope, before the routes. Fastify fires
- * `onRoute` synchronously as each route registers, so a missing rule throws
- * during `buildServer()` and the process never starts serving it.
- */
-export function assertCapabilitiesDeclared(app: FastifyInstance): void {
-  app.addHook("onRoute", (route) => {
-    // The HEAD Fastify auto-generates for every GET inherits that route's
-    // config, so it passes or fails with its GET and needs no special case.
-    const { capability, scope, param } = route.config ?? {};
-    const where = `${String(route.method)} ${route.url}`;
-
-    if (!capability) {
-      throw new Error(
-        `Host route ${where} declares no capability. Add ` +
-          `config: { capability: "…", scope: "server" | "global" | "any" } ` +
-          `to its route options (see auth/capabilities.ts).`,
-      );
-    }
-    if (!isCapability(capability)) {
-      throw new Error(
-        `Host route ${where} declares unknown capability "${capability}".`,
-      );
-    }
-    if (scope !== "server" && scope !== "global" && scope !== "any") {
-      throw new Error(
-        `Host route ${where} declares capability "${capability}" with no ` +
-          `scope. Pick "server", "global" or "any" explicitly.`,
-      );
-    }
-    if (scope === "server" && !param) {
-      throw new Error(
-        `Host route ${where} is server-scoped but names no param. Add ` +
-          `param: "id" (or whichever params key holds the server id).`,
-      );
-    }
-    if (scope === "server" && param && !route.url.includes(`:${param}`)) {
-      throw new Error(
-        `Host route ${where} is server-scoped on param "${param}", which is ` +
-          `not in its path. The gate would deny every request.`,
-      );
-    }
-  });
 }
 
 /**

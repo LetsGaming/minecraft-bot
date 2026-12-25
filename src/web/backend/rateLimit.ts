@@ -26,7 +26,15 @@ import { sessionFromRequest } from "./auth/auth.js";
 const MAX_BUCKETS = 5_000;
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
-export function registerRateLimiting(app: FastifyInstance): void {
+interface Target {
+  /** Checked first; every request from one address draws from it. */
+  ceiling?: { limiter: RateLimiter; key: string };
+  limiter: RateLimiter;
+  key: string;
+}
+
+/** The buckets of one server instance, and which of them a request draws from. */
+function createTargetPicker(): (req: FastifyRequest) => Target | null {
   // Limiters are created per server instance (not module-level) so their
   // lifecycle matches the server's, in production one buildServer() means one
   // set of buckets; in tests each instance starts fresh.
@@ -43,20 +51,13 @@ export function registerRateLimiting(app: FastifyInstance): void {
   // address still serves a handful of real users.
   const ipCeilingLimiter = createRateLimiter({ capacity: 150, windowMs: MS.minute, maxBuckets: MAX_BUCKETS });
 
-  interface Target {
-    /** Checked first; every request from one address draws from it. */
-    ceiling?: { limiter: RateLimiter; key: string };
-    limiter: RateLimiter;
-    key: string;
-  }
-
   /**
    * Pick the buckets for a request, or null to leave it unlimited. Only a
    * verified session (valid signature, unexpired, current epoch) selects a
    * per-user bucket; anything else, forged or rotated cookies included, falls
    * back to the address. Pre-auth routes are always keyed by address.
    */
-  const targetFor = (req: FastifyRequest): Target | null => {
+  return (req) => {
     const path = req.url.split("?")[0] ?? "";
     if (path.startsWith("/auth/")) {
       return { limiter: authLimiter, key: `ip:${req.ip}` };
@@ -72,6 +73,10 @@ export function registerRateLimiting(app: FastifyInstance): void {
     }
     return null;
   };
+}
+
+export function registerRateLimiting(app: FastifyInstance): void {
+  const targetFor = createTargetPicker();
 
   // onRequest: reject before body parsing / any work is done.
   app.addHook("onRequest", async (req: FastifyRequest, reply: FastifyReply) => {
