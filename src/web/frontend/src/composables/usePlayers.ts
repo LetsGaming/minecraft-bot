@@ -58,11 +58,10 @@ export function playerHeadApiUrl(serverId: string, name: string, action: "info" 
   return `/api/servers/${encodeURIComponent(serverId)}/players/${encodeURIComponent(name)}/head/${action}`;
 }
 
-/**
- * The Players page's state: the searchable list and the one open player. A
- * late answer to an older search or an older player never replaces a newer one.
- */
-export function usePlayers() {
+type ListFailure = { error: string; kind: LoadFailure };
+type DetailFailure = ListFailure & { notFound: boolean };
+
+function useListQuery() {
   const q = ref("");
   const status = ref<PlayerStatusFilter>("all");
   const quietDays = ref(14);
@@ -71,39 +70,42 @@ export function usePlayers() {
   const order = ref<1 | -1>(-1);
   const page = ref(1);
 
+  /** Each status filter has the order that answers its question. */
+  function applyStatusSort(): void {
+    if (status.value === "quiet") sort.value = "lastSeen";
+    else if (status.value === "new") sort.value = "firstSeen";
+    else sort.value = "playtimeMs";
+    order.value = -1;
+  }
+
+  const current = () => ({
+    q: q.value,
+    status: status.value,
+    quietDays: quietDays.value,
+    hours: hours.value,
+    sort: sort.value,
+    order: order.value,
+    page: page.value,
+  });
+
+  return { q, status, quietDays, hours, sort, order, page, applyStatusSort, current };
+}
+
+function usePlayerList() {
+  const query = useListQuery();
   const list = ref<PlayerListResponse | null>(null);
   const listLoading = ref(false);
   const listLoaded = ref(false);
-  const listFailure = ref<{ error: string; kind: LoadFailure } | null>(null);
-
-  const detail = ref<PlayerDetail | null>(null);
-  const detailLoading = ref(false);
-  const detailFailure = ref<{ error: string; kind: LoadFailure; notFound: boolean } | null>(null);
-
-  const totalPages = computed(() =>
-    Math.max(1, Math.ceil((list.value?.total ?? 0) / PLAYER_PAGE)),
-  );
-
+  const listFailure = ref<ListFailure | null>(null);
+  const totalPages = computed(() => Math.max(1, Math.ceil((list.value?.total ?? 0) / PLAYER_PAGE)));
   const listLoads = latest();
-  const detailLoads = latest();
-  let searchTimer: number | undefined;
 
   async function loadList(serverId: string): Promise<void> {
     if (!serverId) return;
     const isCurrent = listLoads.begin();
     listLoading.value = true;
     try {
-      const res = await apiGet<PlayerListResponse>(
-        playerListUrl(serverId, {
-          q: q.value,
-          status: status.value,
-          quietDays: quietDays.value,
-          hours: hours.value,
-          sort: sort.value,
-          order: order.value,
-          page: page.value,
-        }),
-      );
+      const res = await apiGet<PlayerListResponse>(playerListUrl(serverId, query.current()));
       if (!isCurrent()) return;
       list.value = res;
       listFailure.value = null;
@@ -119,19 +121,21 @@ export function usePlayers() {
     }
   }
 
-  /** Each status filter has the order that answers its question. */
-  function applyStatusSort(): void {
-    if (status.value === "quiet") {
-      sort.value = "lastSeen";
-      order.value = -1;
-    } else if (status.value === "new") {
-      sort.value = "firstSeen";
-      order.value = -1;
-    } else {
-      sort.value = "playtimeMs";
-      order.value = -1;
-    }
+  function resetList(): void {
+    listLoads.cancel();
+    list.value = null;
+    listLoaded.value = false;
+    listFailure.value = null;
+    query.page.value = 1;
   }
+
+  return { query, list, listLoading, listLoaded, listFailure, totalPages, loadList, resetList };
+}
+
+/** The filtered and paged ways of asking for the list again. */
+function useListNavigation({ query, totalPages, loadList }: ReturnType<typeof usePlayerList>) {
+  const { page } = query;
+  let searchTimer: number | undefined;
 
   /** A filter or sort changed: back to the first page. */
   function refilter(serverId: string): Promise<void> {
@@ -150,6 +154,17 @@ export function usePlayers() {
     void loadList(serverId);
   }
 
+  onBeforeUnmount(() => window.clearTimeout(searchTimer));
+
+  return { refilter, onQueryInput, goToPage };
+}
+
+function usePlayerDetail() {
+  const detail = ref<PlayerDetail | null>(null);
+  const detailLoading = ref(false);
+  const detailFailure = ref<DetailFailure | null>(null);
+  const detailLoads = latest();
+
   async function loadDetail(serverId: string, name: string): Promise<void> {
     if (!serverId || !name) return;
     const isCurrent = detailLoads.begin();
@@ -164,11 +179,9 @@ export function usePlayers() {
     } catch (err) {
       if (!isCurrent()) return;
       detail.value = null;
-      const message = errorMessage(err);
-      const kind = loadFailure(err);
       detailFailure.value = {
-        error: message,
-        kind,
+        error: errorMessage(err),
+        kind: loadFailure(err),
         notFound: err instanceof ApiError && err.status === 404,
       };
     } finally {
@@ -183,22 +196,29 @@ export function usePlayers() {
     detailLoading.value = false;
   }
 
+  return { detail, detailLoading, detailFailure, loadDetail, closeDetail };
+}
+
+/**
+ * The Players page's state: the searchable list and the one open player. A
+ * late answer to an older search or an older player never replaces a newer one.
+ */
+export function usePlayers() {
+  const players = usePlayerList();
+  const { query, resetList, ...list } = players;
+  const { q, status, quietDays, hours, sort, order, page, applyStatusSort } = query;
+  const player = usePlayerDetail();
+
   /** A server switch: forget the old server's list and player. */
   function reset(): void {
-    listLoads.cancel();
-    list.value = null;
-    listLoaded.value = false;
-    listFailure.value = null;
-    page.value = 1;
-    closeDetail();
+    resetList();
+    player.closeDetail();
   }
 
-  onBeforeUnmount(() => window.clearTimeout(searchTimer));
-
   return {
-    q, status, quietDays, hours, sort, order, page, totalPages,
-    list, listLoading, listLoaded, listFailure,
-    detail, detailLoading, detailFailure,
-    loadList, refilter, applyStatusSort, onQueryInput, goToPage, loadDetail, closeDetail, reset,
+    q, status, quietDays, hours, sort, order, page, applyStatusSort,
+    ...list, ...player,
+    ...useListNavigation(players),
+    reset,
   };
 }
