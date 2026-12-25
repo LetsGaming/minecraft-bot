@@ -1,4 +1,4 @@
-import { ref, computed, onUnmounted } from "vue";
+import { ref, computed, onUnmounted, type ComputedRef, type Ref } from "vue";
 import { apiGet, apiSend } from "../api";
 import { errorMessage } from "../utils/errorMessage";
 import { t } from "../i18n";
@@ -155,7 +155,47 @@ function useConsoleStream(state: StreamState) {
   return { open, close };
 }
 
-function useCommandInput({ blockedCommands, error, session, push }: StreamState) {
+interface CommandInput {
+  sending: Ref<boolean>;
+  command: Ref<string>;
+  canSend: ComputedRef<boolean>;
+}
+
+/** Sends the typed command; true when the server took it. */
+async function sendCommand({ error, session, push }: StreamState, { sending, command, canSend }: CommandInput): Promise<boolean> {
+  if (!canSend.value) return false;
+  const text = command.value.trim();
+  const mine = session.generation;
+  sending.value = true;
+  error.value = "";
+  try {
+    const res = await apiSend<{ kind: "delivered" | "sent"; output: string }>(
+      "POST",
+      `/api/servers/${encodeURIComponent(session.serverId)}/command`,
+      { command: text },
+    );
+    // The console moved to another server while this was in flight: the command still went
+    // where it was typed, but its echo and the input belong to the new console now.
+    if (mine !== session.generation) return true;
+    // Echo locally so the input feels like a terminal. The log stream will
+    // carry the server's own record of it a moment later; a command with no
+    // RCON output would otherwise vanish without a trace.
+    push(`> ${text}`);
+    if (res.kind === "sent") push(t("console.sentNoOutput"));
+    else if (res.output) push(res.output);
+    // Keep anything typed while the request was in flight.
+    if (command.value.trim() === text) command.value = "";
+    return true;
+  } catch (err) {
+    if (mine === session.generation) error.value = errorMessage(err);
+    return false;
+  } finally {
+    sending.value = false;
+  }
+}
+
+function useCommandInput(state: StreamState) {
+  const { blockedCommands } = state;
   const sending = ref(false);
   const command = ref("");
 
@@ -172,40 +212,8 @@ function useCommandInput({ blockedCommands, error, session, push }: StreamState)
       !commandBlocked.value,
   );
 
-  /** Sends the typed command; true when the server took it. */
-  async function send(): Promise<boolean> {
-    if (!canSend.value) return false;
-    const text = command.value.trim();
-    const mine = session.generation;
-    sending.value = true;
-    error.value = "";
-    try {
-      const res = await apiSend<{ kind: "delivered" | "sent"; output: string }>(
-        "POST",
-        `/api/servers/${encodeURIComponent(session.serverId)}/command`,
-        { command: text },
-      );
-      // The console moved to another server while this was in flight: the command still went
-      // where it was typed, but its echo and the input belong to the new console now.
-      if (mine !== session.generation) return true;
-      // Echo locally so the input feels like a terminal. The log stream will
-      // carry the server's own record of it a moment later; a command with no
-      // RCON output would otherwise vanish without a trace.
-      push(`> ${text}`);
-      if (res.kind === "sent") push(t("console.sentNoOutput"));
-      else if (res.output) push(res.output);
-      // Keep anything typed while the request was in flight.
-      if (command.value.trim() === text) command.value = "";
-      return true;
-    } catch (err) {
-      if (mine === session.generation) error.value = errorMessage(err);
-      return false;
-    } finally {
-      sending.value = false;
-    }
-  }
-
-  return { sending, command, commandBlocked, canSend, send };
+  const input: CommandInput = { sending, command, canSend };
+  return { sending, command, commandBlocked, canSend, send: (): Promise<boolean> => sendCommand(state, input) };
 }
 
 export function useConsole() {
