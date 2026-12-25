@@ -1,0 +1,17 @@
+/* The bare icon button of the app shell's sidebar and top bar. */
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: var(--control-h);
+  min-height: var(--control-h);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--surface-raised); color: var(--text); }
+.icon-btn--touch { min-width: var(--touch-min); min-height: var(--touch-min); }
+@media (max-width: 760px) {
+  .icon-btn { min-height: var(--touch-min); min-width: var(--touch-min); }
+}
