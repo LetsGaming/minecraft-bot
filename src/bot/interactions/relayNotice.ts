@@ -91,50 +91,63 @@ export async function ensureRelayNotices(
 
   for (const [channelId, target] of targets) {
     try {
-      const channel = await client.channels.fetch(channelId);
-      if (!channel || !("send" in channel)) continue;
-
-      const content = await runWithGuildLocale(target.guildId, async () => ({
-        embeds: [
-          createEmbed({
-            title: t("bridge.noticeTitle"),
-            description: t("bridge.noticeBody", { servers: target.others.join(", ") }),
-            category: EmbedCategory.Info,
-          }),
-        ],
-        components: [
-          new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder()
-              .setCustomId(optOutCustomId(target.guildId))
-              .setLabel(t("bridge.optOutButton"))
-              .setStyle(ButtonStyle.Secondary),
-          ),
-        ],
-      }));
-      const key = createHash("sha256")
-        .update(JSON.stringify([target.guildId, target.others, content.embeds[0]!.data]))
-        .digest("hex")
-        .slice(0, 16);
-
-      const existing = known[channelId];
-      const message = existing
-        ? await channel.messages.fetch(existing.messageId).catch(() => null)
-        : null;
-      if (message && existing?.key === key) continue;
-      if (message) {
-        await message.edit(content);
-        setRelayNotice(channelId, { messageId: message.id, key });
-        continue;
-      }
-      const sent = await channel.send(content);
-      await sent.pin().catch(() => {
-        log.warn("relay", `Could not pin the relay notice in channel ${channelId} (needs Manage Messages)`);
-      });
-      setRelayNotice(channelId, { messageId: sent.id, key });
+      await syncNotice(client, channelId, target, known[channelId]);
     } catch (err) {
       log.warn("relay", `Relay notice failed in channel ${channelId}: ${errMsg(err)}`);
     }
   }
+}
+
+function noticeContent(target: NoticeTarget) {
+  return {
+    embeds: [
+      createEmbed({
+        title: t("bridge.noticeTitle"),
+        description: t("bridge.noticeBody", { servers: target.others.join(", ") }),
+        category: EmbedCategory.Info,
+      }),
+    ],
+    components: [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(optOutCustomId(target.guildId))
+          .setLabel(t("bridge.optOutButton"))
+          .setStyle(ButtonStyle.Secondary),
+      ),
+    ],
+  };
+}
+
+/** Post the channel's notice, or edit it when what it says has changed. */
+async function syncNotice(
+  client: Client,
+  channelId: string,
+  target: NoticeTarget,
+  existing: ReturnType<typeof loadRelayNotices>[string] | undefined,
+): Promise<void> {
+  const channel = await client.channels.fetch(channelId);
+  if (!channel || !("send" in channel)) return;
+
+  const content = await runWithGuildLocale(target.guildId, async () => noticeContent(target));
+  const key = createHash("sha256")
+    .update(JSON.stringify([target.guildId, target.others, content.embeds[0]!.data]))
+    .digest("hex")
+    .slice(0, 16);
+
+  const message = existing
+    ? await channel.messages.fetch(existing.messageId).catch(() => null)
+    : null;
+  if (message && existing?.key === key) return;
+  if (message) {
+    await message.edit(content);
+    setRelayNotice(channelId, { messageId: message.id, key });
+    return;
+  }
+  const sent = await channel.send(content);
+  await sent.pin().catch(() => {
+    log.warn("relay", `Could not pin the relay notice in channel ${channelId} (needs Manage Messages)`);
+  });
+  setRelayNotice(channelId, { messageId: sent.id, key });
 }
 
 async function removeNotice(client: Client, channelId: string, messageId: string): Promise<void> {
