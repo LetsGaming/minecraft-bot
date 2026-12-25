@@ -151,6 +151,28 @@ function uptimeSince(
 const pct = (c: { total: number; online: number }): number | null =>
   c.total > 0 ? Math.round((c.online / c.total) * 10000) / 100 : null;
 
+/** The state of the latest check and how long it has held. */
+function stateOf(
+  serverId: string,
+  now: number,
+  last: CheckEntry | null,
+): { currentState: "online" | "offline" | "unknown"; currentStateDuration: number } {
+  if (!last) return { currentState: "unknown", currentStateDuration: 0 };
+  const since = last.up
+    ? lastOnlineStreakStart(serverId)
+    : offlineStreakStart(serverId);
+  return {
+    currentState: last.up ? "online" : "offline",
+    currentStateDuration: now - (since ?? last.t),
+  };
+}
+
+function rangeStats(serverId: string, now: number, hours: number): UptimeStats["range"] {
+  const rangeHours = Math.min(Math.max(1, Math.floor(hours)), ANALYTICS_CAP_HOURS.uptime);
+  const checks = uptimeSince(serverId, now, rangeHours);
+  return { rangeHours, pct: pct(checks), checks };
+}
+
 export async function getUptimeStats(
   serverId: string,
   options: UptimeStatsOptions = {},
@@ -178,25 +200,9 @@ export async function getUptimeStats(
     serverId,
   );
 
-  let currentState: "online" | "offline" | "unknown" = "unknown";
-  let currentStateDuration = 0;
-  if (last) {
-    currentState = last.up ? "online" : "offline";
-    const since = last.up
-      ? lastOnlineStreakStart(serverId)
-      : offlineStreakStart(serverId);
-    currentStateDuration = now - (since ?? last.t);
-  }
-
-  let range: UptimeStats["range"];
-  if (options.rangeHours !== undefined) {
-    const rangeHours = Math.min(
-      Math.max(1, Math.floor(options.rangeHours)),
-      ANALYTICS_CAP_HOURS.uptime,
-    );
-    const checks = uptimeSince(serverId, now, rangeHours);
-    range = { rangeHours, pct: pct(checks), checks };
-  }
+  const { currentState, currentStateDuration } = stateOf(serverId, now, last);
+  const range =
+    options.rangeHours === undefined ? undefined : rangeStats(serverId, now, options.rangeHours);
 
   return {
     pct24h: pct(checks24h),
