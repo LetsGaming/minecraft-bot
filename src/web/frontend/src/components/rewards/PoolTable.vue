@@ -224,34 +224,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { ref } from "vue";
 import Button from "primevue/button";
 import InputNumber from "primevue/inputnumber";
 import InputText from "primevue/inputtext";
 import Select from "primevue/select";
 import SelectButton from "primevue/selectbutton";
-import {
-  MAX_REWARD_AMOUNT,
-  MAX_SHARE_PERCENT,
-  rarityOf,
-  type DailyRewardItem,
-  sharePercent,
-  totalWeight,
-  weightOf,
-} from "@mcbot/schema/dailyRewards.js";
-import { itemChances as poolItemChances } from "@mcbot/schema/rewardRoll.js";
-import type { RewardRarity } from "@mcbot/schema/embedCategories.js";
+import { MAX_REWARD_AMOUNT, MAX_SHARE_PERCENT, rarityOf, weightOf } from "@mcbot/schema/dailyRewards.js";
 import { useRewardsContext } from "../../composables/rewardsContext";
-import type { ListRow } from "../../composables/useDailyRewards";
+import { usePoolTable } from "../../composables/usePoolTable";
 import {
   REWARD_RARITIES,
   formatPercent,
   isKnownItem,
-  itemName,
   oneInText,
   rarityColor,
   rarityLabel,
-  rarityRank,
   roundTo,
   stackNote,
 } from "../../utils/rewardDisplay";
@@ -267,107 +255,15 @@ import { t, UI_LOCALE } from "../../i18n";
  * how this server differs, so nothing is copied and nothing is hidden.
  */
 const { rewards, catalog, editable, mode } = useRewardsContext();
-
-type SortField = "default" | "name" | "amount" | "chance" | "rarity";
-
-interface PoolView extends ListRow {
-  name: string;
-  /** The chance of this entry on any claim. */
-  percent: number;
-  /** The entry's share of the weight in its own tier. */
-  tierPercent: number;
-  tierCount: number;
-  rarity: RewardRarity;
-  removed: boolean;
-}
-
-const PAGE_SIZE = 50;
 const rarities = REWARD_RARITIES;
 
 /** The item picked in the search box, waiting in the add dialog. */
 const pending = ref<string | null>(null);
-const filter = ref("");
-const rarityFilter = ref<RewardRarity | null>(null);
-const diffOnly = ref(false);
-const sortField = ref<SortField>("default");
-const sortDir = ref<1 | -1>(1);
-const page = ref(1);
-
-const modeOptions = computed(() => [
-  { label: t("rewards.pool.modePercent"), value: "percent" },
-  { label: t("rewards.pool.modeWeight"), value: "weight" },
-]);
-const tierOptions = computed(() => REWARD_RARITIES.map((tier) => ({ label: rarityLabel(tier), value: tier })));
-const sortOptions = computed(() => [
-  { label: t("rewards.sort.default"), value: "default" },
-  { label: t("rewards.sort.name"), value: "name" },
-  { label: t("rewards.sort.amount"), value: "amount" },
-  { label: t("rewards.sort.chance"), value: "chance" },
-  { label: t("rewards.sort.rarity"), value: "rarity" },
-]);
-
-const views = computed<PoolView[]>(() => {
-  const rows = rewards.poolRows.value;
-  const live = rows.filter((r) => r.state !== "removed").map((r) => r.entry);
-  const chances = poolItemChances({ tierChances: rewards.effectivePool.value.tierChances, default: live });
-  const tierRows = (tier: RewardRarity): DailyRewardItem[] => live.filter((e) => rarityOf(e) === tier);
-  let at = 0;
-  return rows.map((row) => {
-    const removed = row.state === "removed";
-    const rarity = rarityOf(row.entry);
-    const peers = tierRows(rarity);
-    return {
-      ...row,
-      removed,
-      name: itemName(catalog.value, row.entry.item),
-      percent: removed ? 0 : (chances[at++] ?? 0),
-      tierPercent: removed ? 0 : sharePercent(weightOf(row.entry), totalWeight(peers)),
-      tierCount: removed ? 0 : peers.length,
-      rarity,
-    };
-  });
-});
-
-const liveCount = computed(() => views.value.filter((v) => !v.removed).length);
-const totalW = computed(() => totalWeight(views.value.filter((v) => !v.removed).map((v) => v.entry)));
-const differing = computed(() => views.value.filter((v) => v.state !== "inherited" && v.state !== "plain").length);
-
-const filtered = computed(() => {
-  const q = filter.value.trim().toLowerCase();
-  return views.value.filter((v) => {
-    if (q && !v.entry.item.toLowerCase().includes(q) && !v.name.toLowerCase().includes(q)) return false;
-    if (rarityFilter.value && v.rarity !== rarityFilter.value) return false;
-    if (diffOnly.value && (v.state === "inherited" || v.state === "plain")) return false;
-    return true;
-  });
-});
-
-const sorted = computed(() => {
-  if (sortField.value === "default") return filtered.value;
-  const key = (v: PoolView): number | string =>
-    sortField.value === "name"
-      ? v.name.toLowerCase()
-      : sortField.value === "amount"
-        ? v.entry.amount
-        : sortField.value === "chance"
-          ? v.percent
-          : rarityRank(v.rarity);
-  return [...filtered.value].sort((a, b) => {
-    const x = key(a);
-    const y = key(b);
-    return (x < y ? -1 : x > y ? 1 : 0) * sortDir.value;
-  });
-});
-
-const pages = computed(() => Math.max(1, Math.ceil(sorted.value.length / PAGE_SIZE)));
-const pageRows = computed(() => sorted.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
-
-watch([filter, rarityFilter, diffOnly, sortField, sortDir], () => {
-  page.value = 1;
-});
-watch(pages, (count) => {
-  if (page.value > count) page.value = count;
-});
+const {
+  filter, rarityFilter, diffOnly, sortField, sortDir, page,
+  views, sorted, pages, pageRows, liveCount, totalW, differing,
+  modeOptions, tierOptions, sortOptions,
+} = usePoolTable({ rewards, catalog });
 </script>
 
 <style scoped>
