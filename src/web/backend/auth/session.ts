@@ -45,11 +45,22 @@ export function currentSessionEpoch(): number {
     : 0;
 }
 
+/**
+ * The signature only proves this server produced the token. The login state is signed with
+ * the same key and reaches the browser, so a token counts as a session only when it names
+ * a user.
+ */
+function isSession(value: unknown): value is Session {
+  if (typeof value !== "object" || value === null) return false;
+  const { uid, tag, exp } = value as Partial<Session>;
+  return typeof uid === "string" && uid.length > 0 && typeof tag === "string" && typeof exp === "number";
+}
+
 export function sessionFromRequest(req: FastifyRequest): Session | null {
   if (DEV_NO_AUTH) return DEV_SESSION;
   const cookies = parseCookies(req.headers.cookie);
-  const session = decodeSigned<Session>(cookies[SESSION_COOKIE]);
-  if (!session || session.exp <= Date.now()) return null;
+  const session = decodeSigned<unknown>(cookies[SESSION_COOKIE]);
+  if (!isSession(session) || session.exp <= Date.now()) return null;
   if ((session.ep ?? 0) !== currentSessionEpoch()) return null;
   // Any validly-signed, unexpired cookie is a logged-in user. What they
   // may DO is decided per route (isSysadmin / canManageGuild), so there
