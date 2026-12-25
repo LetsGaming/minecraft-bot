@@ -46,11 +46,12 @@ Three runs agreed within 1 percent.
 |---|---|---|---|---|
 | Cold start | 0.9 s | 0.6 s | | 15 s on the target device |
 | Idle memory (RSS) | 92.7 MB | 80.0 MB | 172.7 MB | 150 MB |
-| Peak memory (RSS) | 129.4 MB | 143.8 MB | 273.3 MB | 250 MB |
-| Slowest dashboard GET route, p95 | | 28 ms | | 300 ms on the target device |
+| Peak memory (RSS) | 130.1 MB | 183.8 MB | 313.9 MB | 250 MB |
+| Slowest dashboard GET route, p95 | | 340 ms | | 300 ms on the target device |
 
-The three slowest routes were `/api/servers/:id/players`, `/api/commands` and
-`/api/analytics/commands` (21 to 28 ms each).
+The slowest route by far is the player detail, `/api/servers/:id/players/:name` (340 ms).
+It also causes the dashboard's memory peak. The next three, `/api/servers/:id/players`,
+`/api/commands` and `/api/analytics/commands`, take 21 to 31 ms each. 47 routes were timed.
 
 ### What these numbers do not show
 

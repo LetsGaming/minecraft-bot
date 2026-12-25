@@ -22,6 +22,7 @@ project follows [Semantic Versioning](https://semver.org/).
 - **A failed reminder DM is no longer lost without a trace.** The job marked the cycle as reminded before sending and logged a failure at a level production never writes, so a closed-DM failure left nothing behind. It now marks after the send. A DM that fails for a passing reason is logged as a warning and retried for up to 6 hours. A DM Discord refuses for good (closed DMs) is logged, marked on the record and not retried that cycle (`dailyReminderScheduler.ts`, `dmDelivery.ts`).
 - **Players are told when reminders cannot reach them.** When reminders are on and the last DM was refused, the `/daily` claim, queued and cooldown replies and `/streak` say so and how to open DMs (`reminderNotice.ts`).
 - **`/daily-admin show` no longer breaks on a record without a claim history** (`streakRestore.ts`).
+- **A removed command no longer keeps running after an in-place update.** On installs that rebuild in the same directory (`start.mjs`, pm2), the compiler kept the output of a deleted or renamed source file, and the bot loads commands from the compiled directory. The same applied to dashboard API routes and background watchers. Every build now deletes compiled files whose source is gone first. Docker images were not affected, they build from scratch (`scripts/clean-stale-dist.mjs`).
 
 ## [8.6.2] — 2026-11-21
 
