@@ -13,7 +13,13 @@ a framework would be more surface than solution.
 | `errors.ts` | Typed HTTP failures and the single error handler |
 | `rateLimit.ts`, `static.ts`, `requiredEnv.ts`, `csrf.ts`, `trustProxy.ts` | The rest of the app plumbing `server.ts` wires: rate limiting, static files, required env, the cross-site write guard, the trusted-proxy setting |
 | `iconProxy.ts` | Proxying icon images to the browser |
-| `auth/auth.ts` | Sessions, OAuth, roles, `secretEquals` |
+| `auth/auth.ts` | The public entry to auth: re-exports the files below, import from here |
+| `auth/signing.ts`, `auth/cookies.ts` | HMAC-signed tokens, `secretEquals`, cookie parsing |
+| `auth/session.ts` | The session cookie: read, write, clear, `requireSession` |
+| `auth/oauth.ts` | The Discord OAuth login: state, code exchange, the user's guilds |
+| `auth/roles.ts` | `isSysadmin`, `canManageGuild`, guild scope freshness |
+| `auth/devBypass.ts` | The `MCBOT_DEV_NO_AUTH` session for isolated dev sessions |
+| `auth/routeRules.ts` | The capability rule a route declares, and its validation |
 | `auth/capabilities.ts` | The host-scope gate, the boot assertion, capability resolution |
 | `auth/discordRest.ts` | The Discord REST client |
 | `console/consoleHub.ts` | One wrapper log stream per server, fanned out to viewers |
