@@ -107,110 +107,16 @@
       <template v-else>
         <p class="hint top-hint">{{ t("wizard.featuresHint") }}</p>
         <ul class="feature-list">
-          <li
+          <WizardFeature
             v-for="f in features"
             :key="f.key"
-            :class="['feature-row', { on: model[f.key].enabled }]"
-          >
-            <div class="feature-head">
-              <ToggleSwitch
-                v-model="model[f.key].enabled"
-                :input-id="`wiz-f-${f.key}`"
-                :pt="{ input: { 'aria-describedby': `wiz-fh-${f.key}` } }"
-              />
-              <div class="feature-meta">
-                <label class="feature-name" :for="`wiz-f-${f.key}`">
-                  <i :class="f.icon" aria-hidden="true" /> {{ f.label }}
-                </label>
-                <span :id="`wiz-fh-${f.key}`" class="feature-hint">{{ f.hint }}</span>
-              </div>
-            </div>
-
-            <p v-if="model[f.key].enabled && model[f.key].preserved" class="hint preserved-note">
-              <i class="pi pi-lock" aria-hidden="true" /> {{ t("wizard.preserved") }}
-            </p>
-            <div v-else-if="model[f.key].enabled" class="feature-inputs">
-              <Select
-                v-if="f.input !== 'enabled' && f.input !== 'role'"
-                v-model="model[f.key].channelId"
-                :options="channels"
-                option-label="name"
-                option-value="id"
-                filter
-                :placeholder="f.input === 'channel+admin' ? t('wizard.appChannel') : t('wizard.channelPlaceholder')"
-                :aria-label="f.input === 'channel+admin' ? `${f.label}: ${t('wizard.appChannel')}` : t('wizard.channelFor', { feature: f.label })"
-                class="w-full"
-              >
-                <template #value="{ value, placeholder }">
-                  <span v-if="value">#{{ channelName(value) }}</span>
-                  <span v-else class="muted">{{ placeholder }}</span>
-                </template>
-                <template #option="{ option }">#{{ option.name }}</template>
-              </Select>
-
-              <Select
-                v-if="f.input === 'channel+admin'"
-                v-model="model[f.key].adminChannelId"
-                :options="channels"
-                option-label="name"
-                option-value="id"
-                filter
-                :placeholder="t('wizard.staffChannel')"
-                :aria-label="`${f.label}: ${t('wizard.staffChannel')}`"
-                class="w-full"
-              >
-                <template #value="{ value, placeholder }">
-                  <span v-if="value">#{{ channelName(value) }}</span>
-                  <span v-else class="muted">{{ placeholder }}</span>
-                </template>
-                <template #option="{ option }">#{{ option.name }}</template>
-              </Select>
-
-              <Select
-                v-else-if="f.input === 'role'"
-                v-model="model[f.key].roleId"
-                :options="roles"
-                option-label="name"
-                option-value="id"
-                filter
-                :placeholder="t('wizard.rolePlaceholder')"
-                :aria-label="t('wizard.roleFor', { feature: f.label })"
-                class="w-full"
-              >
-                <template #option="{ option }">
-                  <span class="role-dot" :style="roleDot(option.color)" aria-hidden="true" />{{ option.name }}
-                </template>
-              </Select>
-
-              <div v-if="f.input === 'channel+webhook'" class="sub-toggle">
-                <ToggleSwitch v-model="model[f.key].useWebhook" :input-id="`wiz-wh-${f.key}`" />
-                <label :for="`wiz-wh-${f.key}`">{{ t("wizard.useWebhook") }}</label>
-              </div>
-              <div v-if="f.input === 'channel+webhook' && !model[f.key].preserved" class="sub-field">
-                <label :for="`wiz-label-${f.key}`" class="hint">{{ t("wizard.relayLabel") }}</label>
-                <InputText
-                  :id="`wiz-label-${f.key}`"
-                  v-model="model[f.key].bridgeLabel"
-                  maxlength="24"
-                  :placeholder="t('wizard.relayLabelPlaceholder')"
-                  class="w-full"
-                />
-                <p v-if="model[f.key].relayGroup" class="hint">
-                  {{ t("wizard.relayGroupSet", { group: model[f.key].relayGroup ?? "" }) }}
-                </p>
-              </div>
-
-              <Select
-                v-if="f.input === 'channel+interval'"
-                v-model="model[f.key].interval"
-                :options="intervalOptions"
-                option-label="label"
-                option-value="value"
-                :aria-label="t('wizard.intervalFor', { feature: f.label })"
-                class="w-full interval-select"
-              />
-            </div>
-          </li>
+            :f="f"
+            :entry="model[f.key]!"
+            :channels="channels"
+            :roles="roles"
+            :interval-options="intervalOptions"
+            :channel-name="channelName"
+          />
         </ul>
       </template>
     </section>
@@ -302,17 +208,17 @@
 import { defineComponent } from "vue";
 import Dialog from "primevue/dialog";
 import Select from "primevue/select";
-import InputText from "primevue/inputtext";
-import ToggleSwitch from "primevue/toggleswitch";
 import Button from "primevue/button";
 import InlineError from "./ui/InlineError.vue";
+import WizardFeature from "./wizard/WizardFeature.vue";
 import { useGuildSetup, FEATURES, type FeatureDesc } from "../composables/useGuildSetup";
 import { describeDiscordFailure, type DiscordFailureCopy } from "../utils/discordFailure";
+import { featureReview, hasTargets } from "../utils/wizardReview";
 import { t } from "../i18n";
 
 export default defineComponent({
   name: "SetupWizard",
-  components: { Dialog, Select, InputText, ToggleSwitch, Button, InlineError },
+  components: { Dialog, Select, Button, InlineError, WizardFeature },
   props: {
     visible: { type: Boolean, default: false },
     initialGuildId: { type: String, default: "" },
@@ -374,14 +280,7 @@ export default defineComponent({
       if (this.step === 1) {
         if (this.loadingChannels || this.channelFailure) return false;
         // every enabled feature that needs a target must have one picked
-        return this.enabledFeatures.every((f) => {
-          if (f.input === "enabled") return true;
-          if (f.input === "role") return !!this.model[f.key].roleId;
-          if (f.input === "channel+admin") {
-            return !!this.model[f.key].channelId && !!this.model[f.key].adminChannelId;
-          }
-          return !!this.model[f.key].channelId;
-        });
+        return this.enabledFeatures.every((f) => hasTargets(f, this.model[f.key]!));
       }
       return true;
     },
@@ -426,27 +325,12 @@ export default defineComponent({
     guildName(id: string): string {
       return this.guilds.find((g) => g.id === id)?.name ?? id;
     },
-    /** Discord's own role colour; 0 means the role has none. */
-    roleDot(color: number) {
-      const value = color ? `#${color.toString(16).padStart(6, "0")}` : "var(--text-muted)";
-      return { background: value };
-    },
     reviewValue(f: FeatureDesc): string {
-      const m = this.model[f.key];
-      if (f.input === "enabled") return t("wizard.reviewOn");
-      if (f.input === "role") {
-        return this.roles.find((r) => r.id === m.roleId)?.name ?? m.roleId ?? "";
-      }
-      const channel = `#${this.channelName(m.channelId ?? "")}`;
-      if (f.input === "channel+webhook") return m.useWebhook ? t("wizard.reviewWebhook", { channel }) : channel;
-      if (f.input === "channel+interval") {
-        const interval = this.intervalOptions.find((o) => o.value === m.interval)?.label ?? m.interval;
-        return t("wizard.reviewInterval", { channel, interval });
-      }
-      if (f.input === "channel+admin") {
-        return t("wizard.reviewAdmin", { channel, admin: `#${this.channelName(m.adminChannelId ?? "")}` });
-      }
-      return channel;
+      return featureReview(f, this.model[f.key]!, {
+        channelName: (id) => this.channelName(id),
+        roleName: (id) => this.roles.find((r) => r.id === id)?.name,
+        intervalLabel: (value) => this.intervalOptions.find((o) => o.value === value)?.label,
+      });
     },
   },
 });
@@ -489,25 +373,6 @@ export default defineComponent({
   display: flex; flex-direction: column; gap: var(--space-2);
   max-height: 380px; overflow-y: auto; margin: 0; padding: 0 4px 0 0; list-style: none;
 }
-.feature-row {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-surface);
-  padding: var(--space-3);
-  transition: border-color var(--dur-fast);
-}
-.feature-row.on { border-color: var(--accent-border); }
-.feature-head { display: flex; align-items: flex-start; gap: var(--space-3); }
-.feature-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.feature-name { font-size: var(--text-sm); font-weight: 500; display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
-.feature-name i { color: var(--accent); font-size: var(--text-sm); }
-.feature-hint { color: var(--text-dim); font-size: var(--text-sm); line-height: 1.4; }
-.preserved-note { margin: var(--space-2) 0 0; }
-.feature-inputs { margin-top: var(--space-3); padding-left: 45px; display: flex; flex-direction: column; gap: var(--space-2); }
-.sub-toggle { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
-.sub-field { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
-.interval-select { max-width: 180px; }
-.role-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 7px; vertical-align: middle; }
-
 .review { margin: 0; border: 1px solid var(--border); border-radius: var(--radius-surface); padding: var(--space-1) var(--space-4); }
 .review-row {
   display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1) var(--space-4);
@@ -522,8 +387,6 @@ export default defineComponent({
 .spacer { flex: 1; }
 
 @media (max-width: 760px) {
-  .feature-inputs { padding-left: 0; }
-  .interval-select { max-width: none; }
   .step-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 @media (pointer: coarse), (max-width: 760px) {
