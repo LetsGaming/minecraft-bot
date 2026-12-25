@@ -36,6 +36,16 @@ export interface Loader<A extends unknown[], T> {
   reset(): void;
 }
 
+function useLoadState<T>() {
+  const data = shallowRef<T | null>(null) as ShallowRef<T | null>;
+  const loading = ref(false);
+  const loaded = ref(false);
+  const error = ref("");
+  const failure = ref<LoadFailure | null>(null);
+  const cause = shallowRef<unknown>(null);
+  return { data, loading, loaded, error, failure, cause };
+}
+
 /**
  * One read with the loading/loaded/error/failure state every fetching
  * composable needs. A response that is no longer the newest request is
@@ -46,12 +56,7 @@ export function useLoader<A extends unknown[], T>(
   fetcher: (...args: A) => Promise<T>,
   options: { onData?: (data: T) => void; keepDataOnError?: boolean } = {},
 ): Loader<A, T> {
-  const data = shallowRef<T | null>(null);
-  const loading = ref(false);
-  const loaded = ref(false);
-  const error = ref("");
-  const failure = ref<LoadFailure | null>(null);
-  const cause = shallowRef<unknown>(null);
+  const { data, loading, loaded, error, failure, cause } = useLoadState<T>();
   const guard = latest();
 
   async function load(...args: A): Promise<boolean> {
