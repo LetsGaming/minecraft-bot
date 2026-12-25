@@ -28,25 +28,11 @@ const ADV_REGEX = serverEventRegex(
   String.raw`(${PLAYER_NAME}) has (made the advancement|completed the challenge|reached the goal) \[(.+)\]\s*$`,
 );
 
-/**
- * First player to hit the active challenge's advancement wins: the
- * challenge closes, the result is announced in both directions, an audit
- * entry is written, and the optional item bonus goes out through the
- * daily give() path, falling back to the offline delivery queue when
- * the give cannot be confirmed (the winner may log out immediately).
- * The queue cap deliberately does not apply here: a challenge bonus is a
- * one-time system grant, not a farmable claim.
- */
-async function handleChallenge(
-  client: Client,
-  guildConfigs: GuildConfigSource,
-  server: ServerInstance,
-  player: string,
-  advancement: string,
-): Promise<void> {
-  const active = updateChallengeStore((store) => {
-    expireStale(store, server.id);
-    const current = getActiveChallenge(store, server.id);
+/** Mark the active challenge won if this advancement is its target; null otherwise. */
+function claimChallenge(serverId: string, player: string, advancement: string) {
+  return updateChallengeStore((store) => {
+    expireStale(store, serverId);
+    const current = getActiveChallenge(store, serverId);
     if (
       !current ||
       current.advancement.toLowerCase() !== advancement.toLowerCase()
@@ -58,16 +44,17 @@ async function handleChallenge(
     current.wonAt = Date.now();
     return current;
   });
-  if (!active) return;
+}
 
-  await recordAdminAction({
-    action: "challenge won",
-    server: server.id,
-    by: player,
-    byId: "minecraft",
-    detail: active.advancement,
-  });
+type WonChallenge = NonNullable<ReturnType<typeof claimChallenge>>;
 
+async function announceWinner(
+  client: Client,
+  guildConfigs: GuildConfigSource,
+  server: ServerInstance,
+  player: string,
+  active: WonChallenge,
+): Promise<void> {
   const reward = active.reward;
   await broadcastNotification(client, guildConfigs, {
     serverId: server.id,
@@ -93,31 +80,68 @@ async function handleChallenge(
     }),
     color: "gold",
   });
+}
+
+async function payChallengeBonus(
+  server: ServerInstance,
+  player: string,
+  item: { item: string; amount: number },
+): Promise<void> {
+  const status = await give(server, player, item);
+  if (status === "rejected") {
+    const now = Date.now();
+    await recordFailed(server.id, player, [
+      { discordId: "", items: [item], queuedAt: now, failedAt: now, reason: "rejected" },
+    ]);
+    log.error(
+      "challenges",
+      `Bonus item ${item.item} for ${player} was rejected by the server; see /daily-admin queue`,
+    );
+    await tellUndeliverable(server, player, 1);
+  } else if (status !== "delivered") {
+    await enqueuePending(server.id, player, {
+      discordId: "",
+      items: [item],
+      queuedAt: Date.now(),
+    });
+    log.warn(
+      "challenges",
+      `Bonus give for ${player} not confirmed, queued for next join`,
+    );
+  }
+}
+
+/**
+ * First player to hit the active challenge's advancement wins: the
+ * challenge closes, the result is announced in both directions, an audit
+ * entry is written, and the optional item bonus goes out through the
+ * daily give() path, falling back to the offline delivery queue when
+ * the give cannot be confirmed (the winner may log out immediately).
+ * The queue cap deliberately does not apply here: a challenge bonus is a
+ * one-time system grant, not a farmable claim.
+ */
+async function handleChallenge(
+  client: Client,
+  guildConfigs: GuildConfigSource,
+  server: ServerInstance,
+  player: string,
+  advancement: string,
+): Promise<void> {
+  const active = claimChallenge(server.id, player, advancement);
+  if (!active) return;
+
+  await recordAdminAction({
+    action: "challenge won",
+    server: server.id,
+    by: player,
+    byId: "minecraft",
+    detail: active.advancement,
+  });
+
+  await announceWinner(client, guildConfigs, server, player, active);
 
   if (active.item) {
-    const item = { item: active.item, amount: active.amount ?? 1 };
-    const status = await give(server, player, item);
-    if (status === "rejected") {
-      const now = Date.now();
-      await recordFailed(server.id, player, [
-        { discordId: "", items: [item], queuedAt: now, failedAt: now, reason: "rejected" },
-      ]);
-      log.error(
-        "challenges",
-        `Bonus item ${item.item} for ${player} was rejected by the server; see /daily-admin queue`,
-      );
-      await tellUndeliverable(server, player, 1);
-    } else if (status !== "delivered") {
-      await enqueuePending(server.id, player, {
-        discordId: "",
-        items: [item],
-        queuedAt: Date.now(),
-      });
-      log.warn(
-        "challenges",
-        `Bonus give for ${player} not confirmed, queued for next join`,
-      );
-    }
+    await payChallengeBonus(server, player, { item: active.item, amount: active.amount ?? 1 });
   }
 }
 
