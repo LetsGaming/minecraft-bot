@@ -21,6 +21,27 @@ function writeFlag(block: OverrideMap, name: string, field: Flag, raw: string): 
   if (Object.keys(entry).length === 0) delete block[name];
 }
 
+function optionEdits(
+  currentBlock: () => OverrideMap,
+  blockForWrite: () => OverrideMap,
+  dropIfEmpty: (block: OverrideMap) => void,
+) {
+  /** Current value of a command option at this scope, as a string for inputs. */
+  function optionValue(name: string, key: string): string {
+    const v = currentBlock()[name]?.options?.[key];
+    return v === undefined ? "" : String(v);
+  }
+
+  /** Set/clear a command option (empty string clears it → inherits). */
+  function setOption(name: string, key: string, raw: string, type: CommandOptionSpec["type"]): void {
+    const block = blockForWrite();
+    writeOption(block, name, key, raw, type);
+    dropIfEmpty(block);
+  }
+
+  return { optionValue, setOption };
+}
+
 export function useCommandOverrides(editor: CommandsEditor, scope: Ref<string>) {
   const currentBlock = (): OverrideMap => readBlock(editor.draft.value, scope.value);
   const blockForWrite = (): OverrideMap => writeBlock(editor.draft.value, scope.value);
@@ -36,19 +57,6 @@ export function useCommandOverrides(editor: CommandsEditor, scope: Ref<string>) 
     if (raw === "inherit" && currentBlock()[name]?.[field] === undefined) return;
     const block = blockForWrite();
     writeFlag(block, name, field, raw);
-    dropIfEmpty(block);
-  }
-
-  /** Current value of a command option at this scope, as a string for inputs. */
-  function optionValue(name: string, key: string): string {
-    const v = currentBlock()[name]?.options?.[key];
-    return v === undefined ? "" : String(v);
-  }
-
-  /** Set/clear a command option (empty string clears it → inherits). */
-  function setOption(name: string, key: string, raw: string, type: CommandOptionSpec["type"]): void {
-    const block = blockForWrite();
-    writeOption(block, name, key, raw, type);
     dropIfEmpty(block);
   }
 
@@ -71,5 +79,8 @@ export function useCommandOverrides(editor: CommandsEditor, scope: Ref<string>) 
   /** Does this command differ from what it would inherit at this scope? */
   const isOverridden = (name: string): boolean => currentBlock()[name] !== undefined;
 
-  return { currentBlock, fieldValue, setField, optionValue, setOption, resetScope, overriddenCount, isOverridden };
+  return {
+    currentBlock, fieldValue, setField, resetScope, overriddenCount, isOverridden,
+    ...optionEdits(currentBlock, blockForWrite, dropIfEmpty),
+  };
 }
