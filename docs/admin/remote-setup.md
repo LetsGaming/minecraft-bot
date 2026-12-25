@@ -135,7 +135,7 @@ missing or older than expected, so you do not need to track wrapper version
 numbers: run the bot and read the report. The list of features the bot knows,
 with the version it wants and what is lost without it, is
 `EXPECTED_WRAPPER_FEATURES` in
-[`src/core/utils/server/wrapperContract.ts`](../../src/core/utils/server/wrapperContract.ts).
+[`src/core/utils/server/wrapperFeatures.ts`](../../src/core/utils/server/wrapperFeatures.ts).
 What follows is what the main features cost you if the wrapper lacks them.
 
 These are the wrapper features the current dashboard wants. Each is a feature

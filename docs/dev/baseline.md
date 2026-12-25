@@ -49,7 +49,7 @@ over `perf-budgets.json`; CI runs that check.
 | Measure | Bot | Dashboard | Both | Limit in `perf-budgets.json` |
 |---|---|---|---|---|
 | Cold start | 2.3 to 6.8 s | 1.8 to 3.5 s | | 15 s each |
-| Idle memory (RSS) | 105 MB | 90 MB | 195 to 196 MB | 215 MB |
+| Idle memory (RSS) | 108 MB | 94 MB | 195 to 202 MB | 215 MB |
 | Peak memory (RSS) | 110 MB | 130 to 150 MB | 241 to 262 MB | 270 MB |
 | Slowest dashboard GET route, p95 | | 100 to 300 ms | | 300 ms |
 
@@ -61,7 +61,7 @@ slowest route takes 30 to 60 ms and both processes start in about 1 s.
 The slowest routes are `/api/servers/:id/players`, `/api/servers/:id/players/:name`,
 `/api/analytics/commands` and `/api/commands`.
 
-### Why idle memory is 195 MB and not less
+### Why idle memory is about 200 MB and not less
 
 The first target for idle memory was 150 MB for both processes. It cannot be reached with
 two processes, and the cause is outside this repo. Measured in the same container:
@@ -73,6 +73,9 @@ two processes, and the cause is outside this repo. Measured in the same containe
 | Node plus Fastify, helmet and TypeBox | 78 MB |
 | The bot, idle | 105 MB |
 | The dashboard backend, idle | 90 MB |
+
+Splitting the large files into about 150 more modules raised idle memory from 196 to 202 MB
+(measured before and after, same container). That is the price of the size limits.
 
 Node and the two frameworks cost 158 MB before a line of this project runs. The project's own
 code and data add 25 MB to the bot and 12 MB to the dashboard. `--max-semi-space-size` changed
