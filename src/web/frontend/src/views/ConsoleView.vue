@@ -106,44 +106,18 @@
         <span class="sr-only" role="status">{{ copyState === "idle" ? "" : copyLabel }}</span>
       </div>
 
-      <!-- Command input, only for those who may send. -->
-      <form v-if="canSendCommands" class="composer" @submit.prevent="submit">
-        <label for="console-command" class="sr-only">{{ t("console.commandLabel", { server: current }) }}</label>
-        <InputText
-          id="console-command"
-          v-model="command"
-          :maxlength="maxLength"
-          :placeholder="t('console.commandPlaceholder')"
-          :invalid="commandBlocked"
-          aria-describedby="console-command-hint"
-          autocomplete="off"
-          class="composer-input"
-          @keydown.up.prevent="recall('previous')"
-          @keydown.down.prevent="recall('next')"
-        />
-        <Button
-          type="submit"
-          class="tap"
-          :label="t('console.send')"
-          icon="pi pi-send"
-          size="small"
-          :loading="sending"
-          :disabled="!canSend"
-        />
-      </form>
-      <p v-if="canSendCommands" id="console-command-hint" :class="['hint', { blocked: commandBlocked }]">
-        <template v-if="commandBlocked">{{ t("console.blocked", { command: commandWord }) }}</template>
-        <template v-else>{{ blockedHint }}</template>
-      </p>
-      <InlineError
-        v-if="error"
-        class="send-error"
-        :title="t('console.sendFailedTitle')"
-        :recovery="t('console.sendFailedText')"
-        :detail="error"
-        :retry-label="t('console.sendAgain')"
-        :busy="sending"
-        @retry="submit"
+      <ConsoleComposer
+        v-model:command="command"
+        :current="current"
+        :can-send-commands="canSendCommands"
+        :can-send="canSend"
+        :sending="sending"
+        :max-length="maxLength"
+        :command-blocked="commandBlocked"
+        :blocked-commands="blockedCommands"
+        :error="error"
+        @submit="submit"
+        @recall="recall"
       />
     </template>
   </div>
@@ -166,6 +140,7 @@ import ViewHeader from "../components/ui/ViewHeader.vue";
 import StatusChip from "../components/ui/StatusChip.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import InlineError from "../components/ui/InlineError.vue";
+import ConsoleComposer from "../components/console/ConsoleComposer.vue";
 
 /** Distance from the bottom still counted as "at the bottom", in px. */
 const STICK_THRESHOLD = 40;
@@ -174,7 +149,7 @@ export default defineComponent({
   name: "ConsoleView",
   components: {
     Button, InputText, IconField, InputIcon, SelectButton,
-    ViewHeader, StatusChip, EmptyState, InlineError,
+    ViewHeader, StatusChip, EmptyState, InlineError, ConsoleComposer,
   },
   props: {
     /** Server ids the caller may read, from the shell's status poll. */
@@ -251,14 +226,6 @@ export default defineComponent({
     },
     closedRecovery(): string {
       return this.closedReason === "removed" ? t("console.removedText") : t("console.revokedText");
-    },
-    commandWord(): string {
-      return this.command.trim().replace(/^\//, "").split(/\s+/)[0] ?? "";
-    },
-    blockedHint(): string {
-      return this.blockedCommands.length
-        ? t("console.blockedList", { list: this.blockedCommands.join(", ") })
-        : t("console.blockedNone");
     },
   },
   watch: {
@@ -411,14 +378,7 @@ export default defineComponent({
 .toggle { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-dim); font-size: var(--text-sm); cursor: pointer; }
 .toggle input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 
-.composer { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
-.composer-input { flex: 1; min-width: 0; font-family: var(--font-mono); }
-.hint { margin: var(--space-2) 2px 0; color: var(--text-dim); font-size: var(--text-sm); }
-.hint.blocked { color: var(--danger); }
-.send-error { margin-top: var(--space-3); }
-
 @media (pointer: coarse), (max-width: 760px) {
-  .composer-input { min-height: var(--touch-min); }
   .pane-search :deep(input) { min-height: var(--touch-min); }
   .levels :deep(.p-togglebutton) { min-height: var(--touch-min); }
   .toggle { min-height: var(--touch-min); }
