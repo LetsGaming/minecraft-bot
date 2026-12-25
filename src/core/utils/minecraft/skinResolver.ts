@@ -97,6 +97,16 @@ async function mcHeadsServes(hash: string): Promise<boolean> {
 
 const inFlight = new Map<string, Promise<ResolveOutcome>>();
 
+/** mc-heads cannot draw the hash: warn once and leave the stored skin as it was. */
+function rejectHash(name: string, hash: string, now: number): ResolveOutcome {
+  if (!warnedAboutHashes) {
+    warnedAboutHashes = true;
+    log.warn("skins", `mc-heads answered its default head for skin ${hash}; keeping name URLs for heads.`);
+  }
+  markSkinFailed(name, now);
+  return { kind: "rejected", hash };
+}
+
 async function lookup(name: string, now: number): Promise<ResolveOutcome> {
   const stored = getSkin(name);
   const previous = stored?.hash ?? null;
@@ -122,14 +132,7 @@ async function lookup(name: string, now: number): Promise<ResolveOutcome> {
     setSkin(name, hash, now);
     return { kind: "unchanged", hash };
   }
-  if (hash !== null && !(await mcHeadsServes(hash))) {
-    if (!warnedAboutHashes) {
-      warnedAboutHashes = true;
-      log.warn("skins", `mc-heads answered its default head for skin ${hash}; keeping name URLs for heads.`);
-    }
-    markSkinFailed(name, now);
-    return { kind: "rejected", hash };
-  }
+  if (hash !== null && !(await mcHeadsServes(hash))) return rejectHash(name, hash, now);
   setSkin(name, hash, now);
   log.info("skins", `Skin of ${name} is now ${hash ?? "the default skin"}.`);
   return { kind: "changed", hash, previous };

@@ -82,6 +82,17 @@ export interface SkinTexture {
 
 const TEXTURE_HASH = /^[0-9a-f]{32,64}$/i;
 
+/** The base64 JSON payload of a textures property, or null when it is not one. */
+function decodeTextures(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== "string") return null;
+  try {
+    const decoded: unknown = JSON.parse(Buffer.from(value, "base64").toString("utf8"));
+    return isRecord(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Narrow a session-server profile to the hash of its skin texture. The hash is
  * the last part of the skin's URL and names the exact image, so it changes
@@ -94,14 +105,8 @@ export function parseSkinTexture(raw: unknown): SkinTexture | null {
     (p): p is Record<string, unknown> => isRecord(p) && p["name"] === "textures",
   );
   if (!property) return { hash: null };
-  if (typeof property["value"] !== "string") return null;
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(Buffer.from(property["value"], "base64").toString("utf8"));
-  } catch {
-    return null;
-  }
-  if (!isRecord(decoded)) return null;
+  const decoded = decodeTextures(property["value"]);
+  if (!decoded) return null;
   const skin = isRecord(decoded["textures"]) ? decoded["textures"]["SKIN"] : undefined;
   if (!isRecord(skin)) return { hash: null };
   const url = skin["url"];

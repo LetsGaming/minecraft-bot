@@ -1,74 +1,23 @@
-import { MS } from "@mcbot/schema/time.js";
-import path from "path";
-import zlib from "zlib";
-import { promises as fsPromises } from "fs";
-import { getRootDir } from "../paths.js";
-import { formatDate } from "../time.js";
-import {
-  loadAllStats,
-  flattenStats,
-  LEADERBOARD_STATS,
-  invalidateAllStatsCache,
-} from "./statUtils.js";
+/**
+ * Owner of the snapshots table: taking, looking up and deleting stat
+ * snapshots. The payload format, the retention rule and the legacy file
+ * import live in the snapshot* modules beside this one.
+ */
+import { loadAllStats, invalidateAllStatsCache } from "./statUtils.js";
 import { getDb, withTransaction } from "../../db/index.js";
 import { mapRow, mapRows, col } from "../../db/rows.js";
 import { blobOrNull } from "../blobColumn.js";
 import type { ServerInstance } from "../server/server.js";
 import { log } from "../logger.js";
 import type { SnapshotData } from "../../types/index.js";
-import { LONGEST_LEADERBOARD_INTERVAL_MS } from "@mcbot/schema/stats.js";
-import { errMsg } from "../error.js";
+import { buildSnapshot, encodeSnapshot, decodeSnapshotRow } from "./snapshotPayload.js";
+import { expiredSnapshots } from "./snapshotRetention.js";
+import { importSnapshotFiles } from "./snapshotImport.js";
 
 // Snapshots live in the snapshots table keyed (server_id, ts) the key
 // the old per-server directories encoded in paths, and the one the
 // original flat files got wrong across servers. Legacy snapshot FILES
 // (both layouts) are imported once by migrateLegacySnapshots() below.
-const SNAPSHOTS_BASE_DIR = path.resolve(getRootDir(), "data", "snapshots");
-
-const DAY_MS = MS.day;
-
-/**
- * How far back every snapshot is kept, unthinned. The daily lookups need
- * granularity on both sides of the 24h boundary, so the window is a day
- * plus a margin that comfortably exceeds one snapshot interval.
- */
-const FULL_RESOLUTION_MS = DAY_MS + 2 * MS.hour; // 26 h
-
-/**
- * Hard age cap. Derived from the longest period a board can ask for, plus
- * a day for the once-per-day thinning granularity beyond the full-
- * resolution window, plus a day of slack, so a monthly baseline is never
- * evicted just before the board that needs it runs.
- */
-const MAX_AGE_MS = LONGEST_LEADERBOARD_INTERVAL_MS + 2 * DAY_MS; // 32 days
-
-const SNAPSHOT_VERSION = 2;
-
-/**
- * Extract only the leaderboard-relevant values from flattened stats.
- * Keeps the leaderboard hot-path independent of the full stats dump.
- */
-function extractStatValues(
-  flat: ReturnType<typeof flattenStats>,
-): Record<string, number> {
-  const values: Record<string, number> = {};
-  for (const [key, def] of Object.entries(LEADERBOARD_STATS)) {
-    values[key] = def.extract(flat);
-  }
-  return values;
-}
-
-/**
- * Convert flattened stats array to a flat fullKey -> value map.
- * Used by the /stats daily diff to compare snapshots against current state.
- */
-function flattenedToMap(
-  flat: ReturnType<typeof flattenStats>,
-): Record<string, number> {
-  const map: Record<string, number> = {};
-  for (const s of flat) map[s.fullKey] = s.value;
-  return map;
-}
 
 function tsList(serverId: string): number[] {
   return mapRows(
@@ -78,18 +27,6 @@ function tsList(serverId: string): number[] {
     (r) => col.int(r, "ts"),
     serverId,
   );
-}
-
-/** Storage audit: new rows compress payload into payload_gz (~80% smaller); old
- * rows (and legacy imports) keep the plain JSON in payload. */
-function decodeSnapshotRow(row: {
-  payload: string;
-  payload_gz: Uint8Array | null;
-}): SnapshotData {
-  const json = row.payload_gz
-    ? zlib.gunzipSync(row.payload_gz).toString("utf-8")
-    : row.payload;
-  return JSON.parse(json) as SnapshotData;
 }
 
 function loadPayload(serverId: string, ts: number): SnapshotData | null {
@@ -108,35 +45,28 @@ function loadPayload(serverId: string, ts: number): SnapshotData | null {
   try {
     return decodeSnapshotRow(row);
   } catch {
-    return null; // unreadable snapshot — treat like an unreadable file
+    return null; // unreadable snapshot, treat like an unreadable file
   }
 }
 
-/**
- * Take a snapshot of all current player stats.
- * v2 format stores both the leaderboard values (small, hot path) and the
- * full flattened stat map (used for /stats daily diffs).
- */
+function warnEmptySnapshot(serverId: string): void {
+  log.warn(
+    "snapshots",
+    `No player stats readable for ${serverId} — skipping this snapshot ` +
+      `rather than recording an empty one, which would act as a zero ` +
+      `baseline and make period leaderboards report all-time totals. ` +
+      `Expected on a server nobody has played yet; otherwise the stats ` +
+      `directory is unreadable (check the API wrapper's serverPath, the ` +
+      `world's level-name, and read permissions on <world>/stats).`,
+  );
+}
+
+/** Take a snapshot of all current player stats and store it. */
 export async function takeSnapshot(
   server: ServerInstance,
 ): Promise<SnapshotData> {
-  const allStats = await loadAllStats(server);
-  const players: Record<string, Record<string, number>> = {};
-  const flatStats: Record<string, Record<string, number>> = {};
-
-  for (const [uuid, statsFile] of Object.entries(allStats)) {
-    const flat = flattenStats(statsFile);
-    players[uuid] = extractStatValues(flat);
-    flatStats[uuid] = flattenedToMap(flat);
-  }
-
-  const timestamp = Date.now();
-  const payload: SnapshotData = {
-    version: SNAPSHOT_VERSION,
-    timestamp,
-    players,
-    flatStats,
-  };
+  const payload = buildSnapshot(await loadAllStats(server));
+  const playerCount = Object.keys(payload.players).length;
 
   // An empty snapshot is not "nobody has stats", it is indistinguishable
   // from "the stats could not be read", and recording it is worse than
@@ -148,16 +78,8 @@ export async function takeSnapshot(
   //
   // Skipping costs nothing: with no baseline the readers return null and the
   // callers say so, and a server nobody has played simply has no board yet.
-  if (Object.keys(players).length === 0) {
-    log.warn(
-      "snapshots",
-      `No player stats readable for ${server.id} — skipping this snapshot ` +
-        `rather than recording an empty one, which would act as a zero ` +
-        `baseline and make period leaderboards report all-time totals. ` +
-        `Expected on a server nobody has played yet; otherwise the stats ` +
-        `directory is unreadable (check the API wrapper's serverPath, the ` +
-        `world's level-name, and read permissions on <world>/stats).`,
-    );
+  if (playerCount === 0) {
+    warnEmptySnapshot(server.id);
     // Storage audit: pruning must not depend on a snapshot succeeding, 
     // a wrapper outage that never resolves would otherwise stop retention
     // entirely and let old rows accumulate forever.
@@ -165,19 +87,19 @@ export async function takeSnapshot(
     return payload;
   }
 
-  const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf-8"));
+  const gz = encodeSnapshot(payload);
   getDb()
     .prepare(
       "INSERT OR REPLACE INTO snapshots (server_id, ts, payload, payload_gz) VALUES (?, ?, '', ?)",
     )
-    .run(server.id, timestamp, gz);
+    .run(server.id, payload.timestamp, gz);
 
   // Snapshot captures the current state, force fresh load on next leaderboard query
   invalidateAllStatsCache();
 
   log.info(
     "snapshots",
-    `Snapshot taken for ${server.id} (${Object.keys(players).length} players, v${SNAPSHOT_VERSION})`,
+    `Snapshot taken for ${server.id} (${playerCount} players, v${payload.version})`,
   );
 
   await cleanupSnapshots(server.id);
@@ -262,61 +184,11 @@ export async function getSnapshotForDailyDiff(
 }
 
 /**
- * Clean up old snapshots to avoid wasting storage.
- *
- * Retention is defined by what the baseline lookups above actually need,
- * because a period is only meaningful if the snapshot that anchors it
- * still exists:
- *
- *   1. Full resolution inside FULL_RESOLUTION_MS. Both daily lookups need
- *      snapshot-interval granularity right up to the 24h boundary:
- *      getSnapshotClosestTo wants the newest snapshot just *outside* it,
- *      getSnapshotForDailyDiff the oldest just *inside*. Nothing in this
- *      window is ever thinned.
- *   2. One per local day beyond it, which is all the weekly and monthly
- *      boards need, their baseline lands within a day of the boundary.
- *   3. Nothing past MAX_AGE_MS at all.
- *   4. The newest snapshot always survives, whatever its age, so a board
- *      on a long-idle server still has a baseline.
- *
- * This replaces a calendar-day rule that thinned a whole day the moment
- * that day's *first* snapshot aged past 24h. Since yesterday's 00:00
- * snapshot is over 24h old at any time after midnight, yesterday always
- * collapsed to its last snapshot, punching a hole through the rolling
- * window right where every daily baseline is looked up. The daily board
- * then anchored on a 26–48h-old snapshot (on a young server: the oldest
- * one there was, i.e. effectively all-time), and /stats daily silently
- * shortened its window to whatever survived.
+ * Delete the snapshots no baseline lookup needs any more; see
+ * expiredSnapshots for the retention rule.
  */
 export async function cleanupSnapshots(serverId: string): Promise<void> {
-  const timestamps = tsList(serverId);
-  if (timestamps.length === 0) return;
-
-  const now = Date.now();
-  const fullResolutionCutoff = now - FULL_RESOLUTION_MS;
-  const maxAge = now - MAX_AGE_MS;
-  const newestTimestamp = timestamps[timestamps.length - 1]!;
-
-  const toDelete = new Set<number>();
-
-  // Past the full-resolution window, keep only the newest snapshot per
-  // local day. tsList is ASC, so the last write per day key wins.
-  const thinnable = timestamps.filter((ts) => ts < fullResolutionCutoff);
-  const keepPerDay = new Map<string, number>();
-  for (const ts of thinnable) keepPerDay.set(formatDate(ts), ts);
-  const dailySurvivors = new Set(keepPerDay.values());
-  for (const ts of thinnable) {
-    if (!dailySurvivors.has(ts)) toDelete.add(ts);
-  }
-
-  // Hard age cap, applied to every snapshot regardless of the above.
-  for (const ts of timestamps) {
-    if (ts < maxAge) toDelete.add(ts);
-  }
-
-  // The newest snapshot is always a usable baseline, never drop it.
-  toDelete.delete(newestTimestamp);
-
+  const toDelete = expiredSnapshots(tsList(serverId), Date.now());
   if (toDelete.size === 0) return;
 
   withTransaction(() => {
@@ -343,73 +215,10 @@ export async function cleanupSnapshots(serverId: string): Promise<void> {
 export async function migrateLegacySnapshots(
   firstServerId: string,
 ): Promise<void> {
-  let entries: string[];
-  try {
-    entries = await fsPromises.readdir(SNAPSHOTS_BASE_DIR);
-  } catch {
-    return; // no snapshots dir — nothing to import
-  }
-
-  const ins = getDb().prepare(
-    "INSERT OR IGNORE INTO snapshots (server_id, ts, payload) VALUES (?, ?, ?)",
-  );
-
-  let imported = 0;
-  const importFile = async (
-    serverId: string,
-    filePath: string,
-    ts: number,
-  ): Promise<void> => {
-    try {
-      const raw = await fsPromises.readFile(filePath, "utf-8");
-      JSON.parse(raw); // corrupt files are skipped, not imported
-      ins.run(serverId, ts, raw);
-      imported++;
-    } catch (err) {
-      log.warn("snapshots", `Import skipped ${filePath}: ${errMsg(err)}`);
-    }
-  };
-
-  for (const entry of entries) {
-    const full = path.join(SNAPSHOTS_BASE_DIR, entry);
-    const looseMatch = /^(\d+)\.json$/.exec(entry);
-    if (looseMatch) {
-      await importFile(firstServerId, full, parseInt(looseMatch[1]!, 10));
-      continue;
-    }
-    let stat;
-    try {
-      stat = await fsPromises.stat(full);
-    } catch {
-      continue;
-    }
-    if (!stat.isDirectory()) continue;
-    let files: string[];
-    try {
-      files = await fsPromises.readdir(full);
-    } catch {
-      continue;
-    }
-    for (const f of files) {
-      const m = /^(\d+)\.json$/.exec(f);
-      if (!m) continue;
-      await importFile(entry, path.join(full, f), parseInt(m[1]!, 10));
-    }
-  }
-
-  try {
-    await fsPromises.rename(
-      SNAPSHOTS_BASE_DIR,
-      `${SNAPSHOTS_BASE_DIR}.imported`,
+  await importSnapshotFiles(firstServerId, () => {
+    const ins = getDb().prepare(
+      "INSERT OR IGNORE INTO snapshots (server_id, ts, payload) VALUES (?, ?, ?)",
     );
-  } catch (err) {
-    log.warn("snapshots", `Could not retire snapshots dir: ${errMsg(err)}`);
-  }
-
-  if (imported > 0) {
-    log.info(
-      "snapshots",
-      `Imported ${imported} legacy snapshot file(s) into the snapshots table`,
-    );
-  }
+    return (serverId, ts, raw) => ins.run(serverId, ts, raw);
+  });
 }

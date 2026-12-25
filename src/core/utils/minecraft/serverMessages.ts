@@ -39,6 +39,21 @@ const VERB = /^\/?[a-z][a-z_]*$/;
 const SELECTOR = /^@[aeprs](\[[^[\]\r\n]*\])?$/;
 const RESOURCE_ID = /^[a-z0-9_.-]+(:[a-z0-9_./-]+)?$/i;
 
+function renderCount(count: number): string {
+  if (!Number.isSafeInteger(count)) {
+    throw new ConsoleArgumentError(`Not a whole number: ${String(count)}`);
+  }
+  return String(count);
+}
+
+function renderItem(item: string): string {
+  const { id, suffix } = splitItem(item);
+  if (!RESOURCE_ID.test(id)) {
+    throw new ConsoleArgumentError(`Not a valid item: ${JSON.stringify(item)}`);
+  }
+  return `${id}${stripControlChars(suffix)}`;
+}
+
 function renderArg(arg: ConsoleArg): string {
   if ("player" in arg) {
     if (!isValidMcName(arg.player)) {
@@ -52,25 +67,14 @@ function renderArg(arg: ConsoleArg): string {
     }
     return arg.target;
   }
-  if ("count" in arg) {
-    if (!Number.isSafeInteger(arg.count)) {
-      throw new ConsoleArgumentError(`Not a whole number: ${String(arg.count)}`);
-    }
-    return String(arg.count);
-  }
+  if ("count" in arg) return renderCount(arg.count);
   if ("id" in arg) {
     if (!RESOURCE_ID.test(arg.id)) {
       throw new ConsoleArgumentError(`Not a valid id: ${JSON.stringify(arg.id)}`);
     }
     return arg.id;
   }
-  if ("item" in arg) {
-    const { id, suffix } = splitItem(arg.item);
-    if (!RESOURCE_ID.test(id)) {
-      throw new ConsoleArgumentError(`Not a valid item: ${JSON.stringify(arg.item)}`);
-    }
-    return `${id}${stripControlChars(suffix)}`;
-  }
+  if ("item" in arg) return renderItem(arg.item);
   return stripControlChars(arg.text);
 }
 
