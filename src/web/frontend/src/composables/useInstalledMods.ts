@@ -1,4 +1,4 @@
-import { computed, reactive, ref, type ComputedRef } from "vue";
+import { computed, reactive, ref, type ComputedRef, type Ref } from "vue";
 import { UnauthorizedError, ApiError } from "../api";
 import type {
   InstalledMod,
@@ -132,6 +132,28 @@ interface ActionSource {
   refreshUpdates(refresh: boolean): Promise<void>;
 }
 
+async function applyEvery(
+  { api, load, refreshUpdates }: ActionSource,
+  applyingAll: Ref<boolean>,
+  changedSinceLoad: Set<string>,
+): Promise<RowOutcome> {
+  if (applyingAll.value) return { ok: false, error: "", changed: 0 };
+  applyingAll.value = true;
+  try {
+    const r = await api.applyUpdates();
+    const changed = r.updated?.length ?? 0;
+    if (r.ok) {
+      for (const u of r.updated ?? []) changedSinceLoad.add(u.slug);
+      await Promise.all([load(), refreshUpdates(true)]);
+    }
+    return { ok: r.ok, error: r.ok ? "" : (r.error ?? ""), changed };
+  } catch (err) {
+    return { ok: false, error: failureOf(err).message, changed: 0 };
+  } finally {
+    applyingAll.value = false;
+  }
+}
+
 function useModActions({ api, load, refreshUpdates }: ActionSource) {
   const applyingAll = ref(false);
   /** Slugs changed in this session; the running server picks them up on its next start. */
@@ -166,26 +188,9 @@ function useModActions({ api, load, refreshUpdates }: ActionSource) {
     );
   }
 
-  async function applyAll(): Promise<RowOutcome> {
-    if (applyingAll.value) return { ok: false, error: "", changed: 0 };
-    applyingAll.value = true;
-    try {
-      const r = await api.applyUpdates();
-      const changed = r.updated?.length ?? 0;
-      if (r.ok) {
-        for (const u of r.updated ?? []) changedSinceLoad.add(u.slug);
-        await Promise.all([load(), refreshUpdates(true)]);
-      }
-      return { ok: r.ok, error: r.ok ? "" : (r.error ?? ""), changed };
-    } catch (err) {
-      return { ok: false, error: failureOf(err).message, changed: 0 };
-    } finally {
-      applyingAll.value = false;
-    }
-  }
-
   return {
-    applyingAll, changedSinceLoad, runRow, applyAll,
+    applyingAll, changedSinceLoad, runRow,
+    applyAll: (): Promise<RowOutcome> => applyEvery({ api, load, refreshUpdates }, applyingAll, changedSinceLoad),
     isBusy: rows.isBusy, isLocked: rows.isLocked, busyLabel: rows.busyLabel,
   };
 }
