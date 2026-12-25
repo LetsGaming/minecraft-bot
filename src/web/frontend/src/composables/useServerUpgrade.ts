@@ -97,33 +97,41 @@ function browserDismissed(): DismissedJobs {
   };
 }
 
-export function useServerUpgrade(options: UseServerUpgradeOptions) {
-  const nowSeconds = options.nowSeconds ?? (() => Date.now() / MS.second);
-  const dismissed = options.dismissed ?? browserDismissed();
-
-  const supported = ref<boolean | null>(null);
+function useJobState() {
   const starting = ref(false);
   const job = ref<UpgradeJob | null>(null);
   const events = ref<UpgradeEvent[]>([]);
+  const follow: { jobId: string | null; cursor: number; generation: number } = { jobId: null, cursor: 0, generation: 0 };
 
-  let jobId: string | null = null;
-  let cursor = 0;
-  let generation = 0;
+  function absorb(next: UpgradeJob): void {
+    if (next.events.length > 0) events.value = [...events.value, ...next.events];
+    follow.cursor = next.next;
+    job.value = next;
+  }
 
-  const poller = usePolledJob<UpgradeJob>({
+  return { starting, job, events, follow, absorb };
+}
+
+type JobState = ReturnType<typeof useJobState>;
+
+function useJobPoller(options: UseServerUpgradeOptions, { follow, absorb }: JobState) {
+  return usePolledJob<UpgradeJob>({
     intervalMs: UPGRADE_POLL_MS,
     visibility: options.visibility,
-    poll: () => options.api.poll(jobId as string, cursor),
+    poll: () => options.api.poll(follow.jobId as string, follow.cursor),
     onUpdate: (next) => absorb(next),
     isDone: (next) => next.state !== "running",
     onDone: () => {
-      jobId = null;
+      follow.jobId = null;
     },
     onError: (err) => {
       options.onError(errorMessage(err, t("upgrade.error.progress")));
     },
   });
+}
 
+/** What the followed job shows on the page. */
+function useJobProgress({ job, events }: JobState) {
   const running = computed(() => job.value?.state === "running");
   const finished = computed(() => job.value !== null && job.value.state !== "running");
   const result = computed(() => job.value?.result ?? null);
@@ -134,12 +142,87 @@ export function useServerUpgrade(options: UseServerUpgradeOptions) {
         phases.value.some((p) => p.phase === s && p.status === "done"),
       ).length,
   );
+  return { running, finished, result, phases, stepsDone };
+}
 
-  function absorb(next: UpgradeJob): void {
-    if (next.events.length > 0) events.value = [...events.value, ...next.events];
-    cursor = next.next;
-    job.value = next;
+interface JobContext {
+  options: UseServerUpgradeOptions;
+  state: JobState;
+  poller: ReturnType<typeof useJobPoller>;
+  dismissed: DismissedJobs;
+  nowSeconds: () => number;
+}
+
+/** A running job is always shown; a finished one when it is recent, not closed and of this page's kind. */
+function isShown({ options, dismissed, nowSeconds }: JobContext, found: UpgradeJob): boolean {
+  if (found.state === "running") return true;
+  const last = found.events.length > 0 ? found.events[found.events.length - 1]!.ts : 0;
+  const recent = nowSeconds() - last < RECENT_RESULT_SECONDS;
+  if (!recent || dismissed.has(found.jobId)) return false;
+  return !options.kind || kindOf(found) === options.kind;
+}
+
+/** Pick up a job that is already running (or finished recently) after a page load. */
+async function attachTo(ctx: JobContext): Promise<void> {
+  const { options, state, poller } = ctx;
+  const { events, follow, absorb } = state;
+  const mine = ++follow.generation;
+  try {
+    const found = await options.api.current(0);
+    if (mine !== follow.generation || !found) return;
+    if (!isShown(ctx, found)) return;
+    events.value = [];
+    follow.cursor = 0;
+    absorb(found);
+    if (found.state === "running") {
+      follow.jobId = found.jobId;
+      void poller.start();
+    }
+  } catch (err) {
+    if (mine !== follow.generation) return;
+    options.onError(errorMessage(err, t("upgrade.error.last")));
   }
+}
+
+const startedJob = (jobId: string, mcVersion: UpgradeRequest["mcVersion"]): UpgradeJob => ({
+  jobId,
+  state: "running",
+  mcVersion,
+  events: [],
+  next: 0,
+});
+
+async function startJob({ options, state, poller }: JobContext, request: UpgradeRequest): Promise<boolean> {
+  const { starting, job, events, follow } = state;
+  if (starting.value || job.value?.state === "running") return false;
+  const mine = ++follow.generation;
+  poller.stop();
+  starting.value = true;
+  try {
+    const started = await options.api.start(request);
+    if (mine !== follow.generation) return false;
+    events.value = [];
+    follow.cursor = 0;
+    follow.jobId = started.jobId;
+    job.value = startedJob(started.jobId, request.mcVersion);
+    void poller.start();
+    return true;
+  } catch (err) {
+    options.onError(errorMessage(err, t("upgrade.error.start")));
+    return false;
+  } finally {
+    starting.value = false;
+  }
+}
+
+export function useServerUpgrade(options: UseServerUpgradeOptions) {
+  const nowSeconds = options.nowSeconds ?? (() => Date.now() / MS.second);
+  const dismissed = options.dismissed ?? browserDismissed();
+  const supported = ref<boolean | null>(null);
+  const state = useJobState();
+  const { starting, job, events, follow } = state;
+  const poller = useJobPoller(options, state);
+  const ctx: JobContext = { options, state, poller, dismissed, nowSeconds };
 
   async function loadSupport(): Promise<void> {
     try {
@@ -150,67 +233,12 @@ export function useServerUpgrade(options: UseServerUpgradeOptions) {
     }
   }
 
-  /** Pick up a job that is already running (or finished recently) after a page load. */
-  async function attach(): Promise<void> {
-    generation++;
-    const mine = generation;
-    try {
-      const found = await options.api.current(0);
-      if (mine !== generation || !found) return;
-      const last = found.events.length > 0 ? found.events[found.events.length - 1]!.ts : 0;
-      const recent = nowSeconds() - last < RECENT_RESULT_SECONDS;
-      if (found.state !== "running") {
-        if (!recent || dismissed.has(found.jobId)) return;
-        if (options.kind && kindOf(found) !== options.kind) return;
-      }
-      events.value = [];
-      cursor = 0;
-      absorb(found);
-      if (found.state === "running") {
-        jobId = found.jobId;
-        void poller.start();
-      }
-    } catch (err) {
-      if (mine !== generation) return;
-      options.onError(errorMessage(err, t("upgrade.error.last")));
-    }
-  }
-
-  async function start(request: UpgradeRequest): Promise<boolean> {
-    if (starting.value || running.value) return false;
-    generation++;
-    const mine = generation;
-    poller.stop();
-    starting.value = true;
-    try {
-      const started = await options.api.start(request);
-      if (mine !== generation) return false;
-      events.value = [];
-      cursor = 0;
-      jobId = started.jobId;
-      job.value = {
-        jobId: started.jobId,
-        state: "running",
-        mcVersion: request.mcVersion,
-        events: [],
-        next: 0,
-      };
-      void poller.start();
-      return true;
-    } catch (err) {
-      options.onError(errorMessage(err, t("upgrade.error.start")));
-      return false;
-    } finally {
-      starting.value = false;
-    }
-  }
-
   /** Forget the job: a server switch. */
   function reset(): void {
-    generation++;
+    follow.generation++;
     poller.stop();
-    jobId = null;
-    cursor = 0;
+    follow.jobId = null;
+    follow.cursor = 0;
     job.value = null;
     events.value = [];
     supported.value = null;
@@ -229,20 +257,11 @@ export function useServerUpgrade(options: UseServerUpgradeOptions) {
   }
 
   return {
-    supported,
-    starting,
-    job,
-    events,
-    running,
-    finished,
-    result,
-    phases,
-    stepsDone,
+    supported, starting, job, events,
+    ...useJobProgress(state),
     loadSupport,
-    attach,
-    start,
-    reset,
-    dismiss,
-    dispose,
+    attach: (): Promise<void> => attachTo(ctx),
+    start: (request: UpgradeRequest): Promise<boolean> => startJob(ctx, request),
+    reset, dismiss, dispose,
   };
 }
