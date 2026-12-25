@@ -64,6 +64,24 @@ Reads go through `mapRows`/`mapRow` with an explicit `col.*` per column, selecti
 
 If two workspaces both need to know a name, a format, or a duration, it goes in `@mcbot/schema` as a const tuple with a derived union and a type guard. Not a literal in each layer. See [contracts.md](contracts.md) — every contract in that package exists because two layers already disagreed.
 
+### 11. Size limits
+
+A file a newcomer cannot read in one sitting hides its bugs. `npm run budgets:check` enforces:
+
+| Measure | Limit |
+|---|---|
+| Lines in a `.ts` file | 300 |
+| Lines in a `.vue` file | 400 |
+| Lines in a function | 50 |
+| Cyclomatic complexity of a function | 10 |
+| Duplicated blocks of 10 or more lines | 0 |
+
+Generated and pure data files are exempt; `EXEMPT` in [`scripts/measure-code.mjs`](../../scripts/measure-code.mjs) lists them.
+
+Code that was over a limit before the gate existed is listed in `budgets.json`. A listed file may shrink, never grow, and nothing new may be added to the list. When you bring a file under a limit, run `npm run budgets:update` and commit the smaller list. Never edit `budgets.json` by hand to make room.
+
+Split by responsibility, not by line count: a file that does one thing in 310 lines is better fixed by finding its second responsibility than by cutting it at line 300.
+
 ## Layer import rules
 
 The full table lives in [architecture.md](architecture.md#layer-import-rules) — workspace boundaries are enforced by ESLint and the dependency trees, module boundaries in review.
@@ -86,7 +104,7 @@ Rationale: rendering (Discord), game logic, and transport stay independently tes
 
 A change is done when:
 
-1. `npm run typecheck`, `npm run lint`, `npm test`, `npm run schema:check`, and `npm run i18n:check` pass (CI runs these, plus `npm audit --audit-level=high`, on every push).
+1. `npm run typecheck`, `npm run lint`, `npm test`, `npm run schema:check`, `npm run i18n:check`, and `npm run budgets:check` pass (CI runs these, plus `npm audit --audit-level=high`, on every push).
 2. New logic has tests; bug fixes have a regression test that fails without the fix.
 3. User-visible behavior is documented under `docs/`.
 4. `docs/dev/decisions.md` has an entry if the change makes a non-obvious architectural choice.

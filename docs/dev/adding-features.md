@@ -50,6 +50,7 @@ owning store module. Human-edited state stays JSON. See
 - [ ] `npm run schema:check` clean — regenerate if you touched a config type
 - [ ] `npm run i18n:check` clean: `en` and `de` stay in parity and no Discord reply carries a hard-coded English literal
 - [ ] `npm run layout:check` clean, and `npm run wire:check` if you touched wrapper-facing types
+- [ ] `npm run budgets:check` clean: no file or function over the size limits, no duplicated block ([coding-guidelines.md](coding-guidelines.md#11-size-limits))
 - [ ] A line under `[Unreleased]` in `CHANGELOG.md` for anything an admin or player could notice
 - [ ] New behaviour covered by tests; a bug fix has a regression test that fails
       without the fix

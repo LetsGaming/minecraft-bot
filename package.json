@@ -38,6 +38,8 @@
     "schema:check": "node scripts/generate-schema.mjs --check",
     "i18n:check": "node scripts/check-locales.mjs",
     "layout:check": "node scripts/check-layout.mjs",
+    "budgets:check": "node scripts/check-budgets.mjs",
+    "budgets:update": "node scripts/check-budgets.mjs --update",
     "measure:code": "node scripts/measure-code.mjs",
     "measure:resources": "node scripts/measure-resources.mjs",
     "wire:sync": "node scripts/sync-wire.mjs",

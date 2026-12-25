@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Code size report: lines per workspace, files over the size limit, functions over the length
- * limit, and duplicated blocks (when jscpd is installed).
+ * or complexity limit, and duplicated blocks (when jscpd is installed).
  *
  * Usage: node scripts/measure-code.mjs [--json]
  */
@@ -15,7 +15,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
 
-export const LIMITS = { ts: 300, vue: 400, functionLines: 50 };
+export const LIMITS = { ts: 300, vue: 400, functionLines: 50, complexity: 10 };
 
 /** Generated or pure data files. A size limit on them would only force a split nobody reads. */
 export const EXEMPT = [
@@ -64,18 +64,50 @@ function functionName(node) {
   return "(anonymous)";
 }
 
-export function longFunctions(file, text) {
+const BRANCH_KINDS = new Set([
+  ts.SyntaxKind.IfStatement,
+  ts.SyntaxKind.ForStatement,
+  ts.SyntaxKind.ForInStatement,
+  ts.SyntaxKind.ForOfStatement,
+  ts.SyntaxKind.WhileStatement,
+  ts.SyntaxKind.DoStatement,
+  ts.SyntaxKind.CaseClause,
+  ts.SyntaxKind.CatchClause,
+  ts.SyntaxKind.ConditionalExpression,
+]);
+const BRANCH_OPERATORS = new Set([
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+]);
+
+/** Cyclomatic complexity of one function: 1 plus its branch points, nested functions left out. */
+function complexityOf(fn) {
+  let total = 1;
+  const visit = (node) => {
+    if (node !== fn && ts.isFunctionLike(node)) return;
+    if (BRANCH_KINDS.has(node.kind)) total += 1;
+    else if (ts.isBinaryExpression(node) && BRANCH_OPERATORS.has(node.operatorToken.kind)) total += 1;
+    ts.forEachChild(node, visit);
+  };
+  visit(fn);
+  return total;
+}
+
+/** Every function of a file that is over the length limit or the complexity limit. */
+export function flaggedFunctions(file, text) {
   const { code, offset } = scriptOf(file, text);
   if (!code) return [];
   const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const found = [];
   const visit = (node) => {
-    if (ts.isFunctionLike(node) && node.body && ts.isBlock(node.body)) {
+    if (ts.isFunctionLike(node) && node.body) {
       const start = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
       const end = sf.getLineAndCharacterOfPosition(node.getEnd()).line;
       const lines = end - start + 1;
-      if (lines > LIMITS.functionLines) {
-        found.push({ file, line: start + 1 + offset, name: functionName(node), lines });
+      const complexity = complexityOf(node);
+      if (lines > LIMITS.functionLines || complexity > LIMITS.complexity) {
+        found.push({ file, line: start + 1 + offset, name: functionName(node), lines, complexity });
       }
     }
     ts.forEachChild(node, visit);
@@ -125,12 +157,14 @@ export function measure() {
     ws.handWritten += lines;
     const limit = file.endsWith(".vue") ? LIMITS.vue : LIMITS.ts;
     if (lines > limit) oversized.push({ file, lines, limit });
-    functions.push(...longFunctions(file, text));
+    functions.push(...flaggedFunctions(file, text));
   }
   oversized.sort((a, b) => b.lines - a.lines);
   functions.sort((a, b) => b.lines - a.lines);
+  const longFunctions = functions.filter((fn) => fn.lines > LIMITS.functionLines);
+  const complexFunctions = functions.filter((fn) => fn.complexity > LIMITS.complexity);
   const handWritten = Object.values(workspaces).reduce((n, w) => n + w.handWritten, 0);
-  return { limits: LIMITS, workspaces, handWritten, oversized, longFunctions: functions, duplication: duplication() };
+  return { limits: LIMITS, workspaces, handWritten, oversized, functions, longFunctions, complexFunctions, duplication: duplication() };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -144,6 +178,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`hand-written total: ${result.handWritten}`);
     console.log(`files over the limit (.ts ${LIMITS.ts}, .vue ${LIMITS.vue}): ${result.oversized.length}`);
     console.log(`functions over ${LIMITS.functionLines} lines: ${result.longFunctions.length}`);
+    console.log(`functions over complexity ${LIMITS.complexity}: ${result.complexFunctions.length}`);
     const d = result.duplication;
     console.log(d ? `duplicated blocks: ${d.clones} (${d.duplicatedLines} lines)` : "duplicated blocks: jscpd is not installed");
   }
