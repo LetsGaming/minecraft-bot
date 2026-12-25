@@ -2,8 +2,9 @@
  * @mcbot/schema: isomorphic contracts shared by the bot, the web-ui
  * backend, and the browser frontend.
  *
- *   config.ts        RawBotConfig and every config sub-shape (the source the
- *                    JSON Schema is generated from, scripts/generate-schema.mjs)
+ *   config.ts        RawBotConfig (the source the JSON Schema is generated
+ *                    from, scripts/generate-schema.mjs); the sub-shapes are
+ *                    in config{Server,Guild,Features,WebUi}.ts
  *   contract.ts      web API request/response DTOs
  *   wire/            types generated from the wrapper's OpenAPI document
  *   serverState.ts   ServerState and the health model
