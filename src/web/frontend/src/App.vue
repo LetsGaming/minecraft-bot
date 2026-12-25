@@ -1,21 +1,6 @@
 <template>
   <div class="app-root">
-    <div v-if="!loading && !me" class="login-screen">
-      <main class="login-card">
-        <div class="brand-mark"><i class="pi pi-box" aria-hidden="true" /></div>
-        <p class="login-brand">{{ t("app.name") }}</p>
-        <h1>{{ t("login.title") }}</h1>
-        <p class="login-hint muted small">
-          {{ t("login.hintLead") }} <code class="mono">adminUsers</code>.
-        </p>
-        <Button
-          :label="t('login.button')"
-          icon="pi pi-discord"
-          class="discord-btn"
-          @click="goLogin"
-        />
-      </main>
-    </div>
+    <LoginScreen v-if="!loading && !me" />
 
     <div v-else-if="loading" class="boot" role="status">
       <i class="pi pi-spin pi-spinner" aria-hidden="true" />
@@ -88,6 +73,7 @@ import ConfirmDialog from "primevue/confirmdialog";
 import TypedConfirmDialog from "./components/ui/TypedConfirmDialog.vue";
 import AppShell, { type ShellNavGroup } from "./components/ui/AppShell.vue";
 import EmptyState from "./components/ui/EmptyState.vue";
+import LoginScreen from "./components/login/LoginScreen.vue";
 import { apiGet, apiSend, UnauthorizedError } from "./api";
 import type { MeResponse, ServerStatus } from "./api";
 import { useCapabilities, setCapabilities } from "./composables/useCapabilities";
@@ -128,7 +114,7 @@ const VIEWS: Record<NavId, ViewEntry> = Object.fromEntries(
 export default defineComponent({
   name: "App",
   components: {
-    AppShell, Button, Toast, ConfirmDialog, TypedConfirmDialog, EmptyState, RouterLink,
+    AppShell, Button, Toast, ConfirmDialog, TypedConfirmDialog, EmptyState, RouterLink, LoginScreen,
   },
   setup() {
     return {
@@ -261,12 +247,11 @@ export default defineComponent({
       }
       if (!entry.serverScoped || !this.serversLoaded || this.servers.length === 0) return;
       const known = this.servers.some((s) => s.id === this.routeServer);
-      if (!known) {
-        const fallback = this.servers.some((s) => s.id === this.lastServer)
-          ? this.lastServer
-          : this.servers[0]!.id;
-        void this.$router.replace(navLocation(entry, fallback));
-      }
+      if (!known) void this.$router.replace(navLocation(entry, this.fallbackServer()));
+    },
+    /** The last used server while it still exists, else the first one. */
+    fallbackServer(): string {
+      return this.servers.some((s) => s.id === this.lastServer) ? this.lastServer : this.servers[0]!.id;
     },
     goToConfig(raw?: boolean): void {
       if (raw === true) void this.$router.push({ name: "config", params: { mode: "raw" } });
@@ -319,9 +304,6 @@ export default defineComponent({
       }
       return true;
     },
-    goLogin() {
-      window.location.href = "/auth/login";
-    },
     async logout() {
       try {
         await apiSend("POST", "/auth/logout");
@@ -357,47 +339,6 @@ export default defineComponent({
 
 <style scoped>
 .app-root { min-height: 100vh; position: relative; z-index: 1; }
-
-.login-screen {
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  padding: var(--space-5);
-}
-.login-card {
-  background: var(--surface-nav);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-surface);
-  padding: 40px 44px;
-  text-align: center;
-  max-width: 380px;
-  width: 100%;
-  box-shadow: var(--shadow-overlay);
-}
-.login-brand { margin: 16px 0 2px; color: var(--text-dim); font-weight: 500; }
-.login-card h1 { margin: 0; font-size: var(--text-2xl); font-weight: 600; }
-.login-hint { margin: 18px 0 22px; }
-.discord-btn { width: 100%; min-height: var(--touch-min); }
-:deep(.discord-btn.p-button) {
-  background: var(--discord);
-  border-color: var(--discord);
-  color: var(--on-brand);
-}
-:deep(.discord-btn.p-button:hover) {
-  background: var(--discord-strong);
-  border-color: var(--discord-strong);
-}
-
-.brand-mark {
-  width: 56px; height: 56px;
-  border-radius: var(--radius-surface);
-  display: grid; place-items: center;
-  margin: 0 auto;
-  background: var(--accent-tint);
-  border: 1px solid var(--accent-border);
-  color: var(--accent);
-  font-size: 26px;
-}
 
 .boot {
   min-height: 100vh;
