@@ -68,10 +68,45 @@ export interface ShownPlan {
   clearInspected(): void;
 }
 
+interface StartContext {
+  options: ScanContext;
+  state: ScanState;
+  poller: ReturnType<typeof useScanPoller>;
+  params: Ref<PruneParams>;
+  shown: ShownPlan;
+}
+
+async function startScan({ options, state, poller, params, shown }: StartContext): Promise<void> {
+  const { scanning, cancelling, progress, summary, scannedWith, job } = state;
+  if (scanning.value) return;
+  const mine = ++shown.plan.generation;
+  poller.stop();
+  scanning.value = true;
+  shown.clearInspected();
+  progress.value = null;
+  cancelling.value = false;
+  summary.value = null;
+  shown.dropMaps();
+  const used = paramsKey(params.value);
+  try {
+    const started = await options.api.scan(params.value);
+    if (mine !== shown.plan.generation) return;
+    job.id = started.jobId;
+    scannedWith.value = used;
+    await poller.start({ immediate: true });
+  } catch (err) {
+    if (mine !== shown.plan.generation) return;
+    scanning.value = false;
+    job.id = null;
+    options.onError(errorMessage(err, t("prune.error.scanStart")));
+  }
+}
+
 export function usePruneScan(options: ScanContext, params: Ref<PruneParams>, shown: ShownPlan) {
   const state = useScanState(shown.summary);
   const { scanning, cancelling, progress, summary, scannedWith, job } = state;
   const poller = useScanPoller(options, state, shown.dropMaps);
+  const ctx: StartContext = { options, state, poller, params, shown };
 
   /** The summary describes the parameters now on screen. */
   const summaryCurrent = computed(() => summary.value !== null && scannedWith.value === paramsKey(params.value));
@@ -88,31 +123,6 @@ export function usePruneScan(options: ScanContext, params: Ref<PruneParams>, sho
     }
   }
 
-  async function scan(): Promise<void> {
-    if (scanning.value) return;
-    const mine = ++shown.plan.generation;
-    poller.stop();
-    scanning.value = true;
-    shown.clearInspected();
-    progress.value = null;
-    cancelling.value = false;
-    summary.value = null;
-    shown.dropMaps();
-    const used = paramsKey(params.value);
-    try {
-      const started = await options.api.scan(params.value);
-      if (mine !== shown.plan.generation) return;
-      job.id = started.jobId;
-      scannedWith.value = used;
-      await poller.start({ immediate: true });
-    } catch (err) {
-      if (mine !== shown.plan.generation) return;
-      scanning.value = false;
-      job.id = null;
-      options.onError(errorMessage(err, t("prune.error.scanStart")));
-    }
-  }
-
   function resetScan(): void {
     shown.plan.generation++;
     poller.stop();
@@ -125,7 +135,8 @@ export function usePruneScan(options: ScanContext, params: Ref<PruneParams>, sho
   }
 
   return {
-    scanning, cancelling, progress, summary, summaryCurrent, hasDeletions, scan, cancelScan, resetScan,
+    scanning, cancelling, progress, summary, summaryCurrent, hasDeletions, cancelScan, resetScan,
+    scan: (): Promise<void> => startScan(ctx),
     disposeScan: (): void => poller.dispose(),
   };
 }
