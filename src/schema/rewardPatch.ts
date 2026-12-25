@@ -13,7 +13,7 @@
  */
 
 export { sameEntries, samePool, compactListPatch, compactOverride } from "./rewardPatchParts.js";
-export { resolveList, resolvePool, type ResolvedList, type ResolvedPool } from "./rewardResolve.js";
+export { applySet, resolveList, resolvePool, type ResolvedList, type ResolvedPool } from "./rewardResolve.js";
 export { convertLegacyOverride, legacyResolve, convertLegacyVerified } from "./rewardLegacy.js";
 export { diffShared, serverImpact, summarizeChanges, type ChangeSummary } from "./rewardImpact.js";
 export { detachedId, detachEntries, excludeEntries, reattachEntry } from "./rewardDetach.js";

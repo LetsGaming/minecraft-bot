@@ -17,8 +17,8 @@ export interface ResolvedList {
   orphans: Array<{ kind: "remove" | "set"; id: string; item?: string }>;
 }
 
-/** The shared entry with the server's `set` values merged over it. */
-function applySet(entry: DailyRewardItem, set: EntrySet | undefined, weighted: boolean): DailyRewardItem {
+/** The entry with the server's `set` values written over it. Changes `entry`; pass a copy to keep the shared one. */
+export function applySet(entry: DailyRewardItem, set: EntrySet | undefined, weighted: boolean): DailyRewardItem {
   if (!set) return entry;
   if (set.amount !== undefined) entry.amount = set.amount;
   if (!weighted) return entry;

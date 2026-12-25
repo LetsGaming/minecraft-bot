@@ -13,6 +13,7 @@ import {
   type OverridePool,
   type RewardPool,
 } from "@mcbot/schema/dailyRewards.js";
+import { applySet } from "@mcbot/schema/rewardPatch.js";
 import type { RewardRarity } from "@mcbot/schema/embedCategories.js";
 
 /** How a row relates to the shared pool (always "plain" when editing the shared pool). */
@@ -86,13 +87,7 @@ export function plainRows(list: DailyRewardItem[]): ListRow[] {
 }
 
 function withException(shared: DailyRewardItem, set: EntrySet, weighted: boolean): DailyRewardItem {
-  const entry: DailyRewardItem = { ...shared };
-  if (set.amount !== undefined) entry.amount = set.amount;
-  if (!weighted) return entry;
-  if (set.weight !== undefined) entry.weight = set.weight;
-  if (set.tier !== undefined) entry.tier = set.tier;
-  if (set.since !== undefined) entry.since = set.since;
-  return entry;
+  return applySet({ ...shared }, set, weighted);
 }
 
 /** The rows of one server list: the shared entries with this server's patch applied, then its own. */
