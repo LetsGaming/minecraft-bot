@@ -80,6 +80,11 @@ Generated and pure data files are exempt; `EXEMPT` in [`scripts/measure-code.mjs
 
 Code that was over a limit before the gate existed is listed in `budgets.json`. A listed file may shrink, never grow, and nothing new may be added to the list. When you bring a file under a limit, run `npm run budgets:update` and commit the smaller list. Never edit `budgets.json` by hand to make room.
 
+A block that cannot be shared (two container queries that need the same declarations, for
+example) goes between `jscpd:ignore-start` and `jscpd:ignore-end` comments, with the reason
+in the comment above it. `src/web/frontend/src/components/ui/ResponsiveTable.vue` has the
+only one.
+
 Split by responsibility, not by line count: a file that does one thing in 310 lines is better fixed by finding its second responsibility than by cutting it at line 300.
 
 ## Layer import rules

@@ -29,7 +29,7 @@ Add `-- --json` to either for the full detail (every oversized file, every route
 | Lines in a `.vue` file | 400 | 19 files |
 | Lines in a function | 50 | 159 functions |
 | Cyclomatic complexity of a function | 10 | 140 functions |
-| Duplicated blocks of 10 or more lines | 0 | 18 blocks, 261 lines |
+| Duplicated blocks of 10 or more lines | 0 | 18 blocks, 261 lines (0 since 2026-12-25) |
 
 The largest file is `src/web/frontend/src/views/PruneView.vue` (1,132 lines). The longest
 function is `useDailyRewards` in `src/web/frontend/src/composables/useDailyRewards.ts`

@@ -181,6 +181,9 @@ th.align-end, td.align-end { text-align: end; }
     white-space: normal;
   }
 }
+/* The same card layout at the second breakpoint. Plain CSS cannot share declarations between
+   two container queries, so the block is repeated and left out of the duplication check. */
+/* jscpd:ignore-start */
 @container (max-width: 600px) {
   .rt.stack-narrow .rt-table, .rt.stack-narrow .rt-table tbody { display: block; }
   .rt.stack-narrow .rt-table thead { display: none; }
@@ -223,5 +226,6 @@ th.align-end, td.align-end { text-align: end; }
     white-space: normal;
   }
 }
+/* jscpd:ignore-end */
 
 </style>
