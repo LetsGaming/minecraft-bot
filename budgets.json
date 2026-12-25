@@ -40,7 +40,7 @@
     "src/web/frontend/src/components/mods/ModCompatCheck.vue": 573,
     "src/web/frontend/src/components/PruneMap.vue": 492,
     "src/web/frontend/src/components/rewards/PoolTable.vue": 445,
-    "src/web/frontend/src/components/schema/SchemaField.vue": 767,
+    "src/web/frontend/src/components/schema/SchemaField.vue": 751,
     "src/web/frontend/src/components/SetupWizard.vue": 532,
     "src/web/frontend/src/components/ui/AppShell.vue": 579,
     "src/web/frontend/src/composables/pruneSelection.ts": 348,
@@ -54,7 +54,7 @@
     "src/web/frontend/src/views/AnalyticsView.vue": 591,
     "src/web/frontend/src/views/BackupsView.vue": 703,
     "src/web/frontend/src/views/CommandsView.vue": 684,
-    "src/web/frontend/src/views/ConfigView.vue": 619,
+    "src/web/frontend/src/views/ConfigView.vue": 592,
     "src/web/frontend/src/views/ConsoleView.vue": 426,
     "src/web/frontend/src/views/ModConfigView.vue": 708,
     "src/web/frontend/src/views/PlayersView.vue": 665,
@@ -790,5 +790,5 @@
       "maxComplexity": 13
     }
   },
-  "clones": 6
+  "clones": 3
 }

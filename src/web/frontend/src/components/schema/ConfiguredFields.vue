@@ -15,7 +15,7 @@
     <button
       v-if="!forced && hiddenCount > 0"
       type="button"
-      class="cf-rest"
+      class="rest-toggle"
       :aria-expanded="open"
       @click="open = !open"
     >
@@ -66,25 +66,9 @@ function isShown(key: string): boolean {
 }
 </script>
 
+<style scoped src="./restToggle.css"></style>
+
 <style scoped>
 .cf { min-width: 0; }
 .cf-default { margin: 0; padding: var(--space-3) var(--space-4); color: var(--text-dim); font-size: var(--text-sm); }
-.cf-rest {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-height: var(--control-h);
-  padding: 0 var(--space-4);
-  background: none;
-  border: 0;
-  border-top: 1px solid var(--border);
-  color: var(--text-dim);
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
-  cursor: pointer;
-}
-.cf-rest:hover { color: var(--text); background: var(--surface-raised); }
-.cf-rest:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 </style>

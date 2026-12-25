@@ -193,7 +193,7 @@
           @update:model-value="setChild(String(key), $event)"
         />
       </div>
-      <button v-if="showRest" type="button" class="sf-rest" :aria-expanded="restOpen" @click="restOpen = !restOpen">
+      <button v-if="showRest" type="button" class="rest-toggle" :aria-expanded="restOpen" @click="restOpen = !restOpen">
         <i :class="['pi', restOpen ? 'pi-chevron-down' : 'pi-chevron-right']" aria-hidden="true" />
         {{ restOpen ? t("config.restHide") : t("config.restShow", { count: hiddenChildCount }) }}
       </button>
@@ -267,7 +267,7 @@
               @update:model-value="setChild(String(key), $event)"
             />
           </div>
-          <button v-if="showRest" type="button" class="sf-rest" :aria-expanded="restOpen" @click="restOpen = !restOpen">
+          <button v-if="showRest" type="button" class="rest-toggle" :aria-expanded="restOpen" @click="restOpen = !restOpen">
             <i :class="['pi', restOpen ? 'pi-chevron-down' : 'pi-chevron-right']" aria-hidden="true" />
             {{ restOpen ? t("config.restHide") : t("config.restShow", { count: hiddenChildCount }) }}
           </button>
@@ -619,6 +619,8 @@ export default defineComponent({
 });
 </script>
 
+<style scoped src="./restToggle.css"></style>
+
 <style scoped>
 .sf-tag {
   display: inline-flex;
@@ -660,24 +662,6 @@ export default defineComponent({
 }
 .sf-reset:disabled { color: var(--text-dim); cursor: default; }
 .sf-bare { display: flex; flex-direction: column; }
-.sf-rest {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-height: var(--control-h);
-  padding: 0 var(--space-4);
-  background: none;
-  border: 0;
-  border-top: 1px solid var(--border);
-  color: var(--text-dim);
-  font: inherit;
-  font-size: var(--text-sm);
-  text-align: left;
-  cursor: pointer;
-}
-.sf-rest:hover { color: var(--text); background: var(--surface-raised); }
-.sf-rest:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 .section {
   border: 1px solid var(--border);

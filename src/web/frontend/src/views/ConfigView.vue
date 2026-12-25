@@ -98,7 +98,7 @@
       </template>
 
       <template v-if="!rawMode" #nav>
-        <ul class="cv-groupnav">
+        <ul class="group-nav">
           <li v-for="group in shownGroups" :key="group.id">
             <button
               type="button"
@@ -143,7 +143,7 @@
 
             <div class="cv-groupselect">
               <label for="cfg-groupselect" class="cv-caps">{{ t("config.jumpToGroup") }}</label>
-              <select id="cfg-groupselect" class="cv-select" :value="currentGroup" @change="onGroupSelect">
+              <select id="cfg-groupselect" class="group-select" :value="currentGroup" @change="onGroupSelect">
                 <option v-for="group in shownGroups" :key="group.id" :value="group.id">{{ t(group.titleKey) }}</option>
               </select>
             </div>
@@ -519,6 +519,8 @@ onMounted(async () => {
 });
 </script>
 
+<style scoped src="../styles/groupNav.css"></style>
+
 <style scoped>
 .config-view { display: flex; flex-direction: column; min-width: 0; }
 .cv-note { display: flex; align-items: center; gap: var(--space-2); color: var(--text-dim); padding: var(--space-5) 0; margin: 0; }
@@ -528,25 +530,6 @@ onMounted(async () => {
 
 .cv-blocked { margin: var(--space-2) 0 0; color: var(--danger); font-size: var(--text-sm); }
 
-.cv-groupnav { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.cv-groupnav button {
-  width: 100%;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--control-h);
-  padding: 0 var(--space-3);
-  background: none;
-  border: 0;
-  border-radius: var(--radius-control);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cv-groupnav button:hover { background: var(--surface-raised); }
-.cv-groupnav button[aria-current="true"] { background: var(--accent-tint); color: var(--accent); font-weight: 600; }
 .gn-title { min-width: 0; overflow-wrap: anywhere; }
 .gn-n { flex: none; font-size: var(--text-xs); color: var(--text-dim); }
 .gn-err { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--danger); }
@@ -555,16 +538,6 @@ onMounted(async () => {
 .cv-panel-raw { max-width: none; }
 .cv-groupselect { display: none; }
 .cv-caps { display: block; margin-bottom: var(--space-1); font-size: var(--text-xs); color: var(--text-dim); text-transform: uppercase; letter-spacing: var(--tracking-caps); }
-.cv-select {
-  width: 100%;
-  min-height: var(--control-h);
-  padding: 0 var(--space-3);
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-control);
-  font: inherit;
-}
 /* Under 1100px the Jump to group select stands in for the group list. */
 @media (max-width: 1099px) {
   .cv-groupselect { display: block; }
@@ -614,6 +587,6 @@ onMounted(async () => {
 .cv-raw-status { margin: 0; color: var(--text-dim); font-size: var(--text-sm); }
 .cv-raw-status.bad { color: var(--danger); }
 @media (pointer: coarse), (max-width: 760px) {
-  .cv-tab, .cv-groupnav button { min-height: var(--touch-min); }
+  .cv-tab, .group-nav button { min-height: var(--touch-min); }
 }
 </style>
