@@ -76,20 +76,14 @@ function useSaveActions(config: Config, reviewOpen: Ref<boolean>, refreshStatus:
   };
 }
 
-export function useConfigPage(props: ConfigRoute, update: (patch: ConfigRoutePatch) => void) {
-  const { refsApi, guildName, loadGuildNames } = useConfigScope();
-  const config = useConfig();
-  const status = useConfigStatus();
-  const query = ref(props.q);
-  const { topLevelProps, isObjectKey, newFeatureCount } = useTopLevelSchema(config);
-  const showAll = ref(false);
-  const form = useConfigForm(config, topLevelProps, guildName, query, showAll);
-  const reviewOpen = ref(false);
-  const currentGroup = ref("");
-  const viewTabs = computed(() => [
-    { id: "form", label: t("config.tabForm"), disabled: config.schemaFailed.value },
-    { id: "raw", label: t("config.tabRaw") },
-  ]);
+/** The setting groups and the ways to move between them. */
+function useConfigSections(
+  config: Config,
+  form: ReturnType<typeof useSchemaForm>,
+  topLevelProps: Ref<Record<string, unknown>>,
+  currentGroup: Ref<string>,
+  query: Ref<string>,
+) {
   const groupsApi = useConfigGroups({
     keys: () => Object.keys(topLevelProps.value),
     form,
@@ -97,8 +91,6 @@ export function useConfigPage(props: ConfigRoute, update: (patch: ConfigRoutePat
     model: config.model,
     baseline: config.baseline,
   });
-  const chrome = useConfigEditorView(config, form, status.status);
-  const route = useConfigRoute(props, update, config, query);
   const navigation = useConfigNavigation({
     form,
     groups: groupsApi.groups,
@@ -106,12 +98,23 @@ export function useConfigPage(props: ConfigRoute, update: (patch: ConfigRoutePat
     query,
     rawMode: config.rawMode,
   });
+  return { ...groupsApi, ...navigation };
+}
 
+/** Loads the document and what its pickers need, then settles the first group. */
+function useConfigMount(
+  config: Config,
+  status: ReturnType<typeof useConfigStatus>,
+  scope: ReturnType<typeof useConfigScope>,
+  route: ReturnType<typeof useConfigRoute>,
+  openFirstGroup: () => void,
+  topLevelProps: Ref<Record<string, unknown>>,
+): void {
   onMounted(async () => {
     status.start();
-    await Promise.all([config.load(), refsApi.loadServers(), loadGuildNames()]);
+    await Promise.all([config.load(), scope.refsApi.loadServers(), scope.loadGuildNames()]);
     route.applyRouteMode();
-    currentGroup.value = groupsApi.groups.value[0]?.id ?? "";
+    openFirstGroup();
     // With the schema loaded, mark its feature keys seen so a later visit only
     // flags genuinely new additions (this session's badges are held by the
     // frozen snapshot in useSeenFeatures).
@@ -119,13 +122,33 @@ export function useConfigPage(props: ConfigRoute, update: (patch: ConfigRoutePat
       commitSeenFeatures(topLevelSectionKeys(topLevelProps.value, config.schema.value.definitions));
     }
   });
+}
+
+export function useConfigPage(props: ConfigRoute, update: (patch: ConfigRoutePatch) => void) {
+  const scope = useConfigScope();
+  const config = useConfig();
+  const status = useConfigStatus();
+  const query = ref(props.q);
+  const { topLevelProps, isObjectKey, newFeatureCount } = useTopLevelSchema(config);
+  const showAll = ref(false);
+  const form = useConfigForm(config, topLevelProps, scope.guildName, query, showAll);
+  const reviewOpen = ref(false);
+  const currentGroup = ref("");
+  const viewTabs = computed(() => [
+    { id: "form", label: t("config.tabForm"), disabled: config.schemaFailed.value },
+    { id: "raw", label: t("config.tabRaw") },
+  ]);
+  const sections = useConfigSections(config, form, topLevelProps, currentGroup, query);
+  const chrome = useConfigEditorView(config, form, status.status);
+  const route = useConfigRoute(props, update, config, query);
+  const openFirstGroup = () => (currentGroup.value = sections.groups.value[0]?.id ?? "");
+  useConfigMount(config, status, scope, route, openFirstGroup, topLevelProps);
 
   return {
     ...config,
-    ...groupsApi,
+    ...sections,
     ...chrome,
     ...route,
-    ...navigation,
     ...useSaveActions(config, reviewOpen, status.refresh),
     applyStatus: status.status,
     applyView: status.view,

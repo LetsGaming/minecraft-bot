@@ -45,12 +45,35 @@ function keyNoteText(info: PlayerHeadInfo | null): string {
   return t("players.head.keyedSkin", { age: relativeAge(info.skinCheckedAt) });
 }
 
+/** The manual refresh of the shown player's head, with a toast for its outcome. */
+function useHeadRefresh(route: PlayerRoute, store: (info: PlayerHeadRefresh, server: string, name: string) => void) {
+  const notify = useNotify();
+  const headBusy = ref(false);
+
+  async function refresh(): Promise<void> {
+    const server = route.activeServer;
+    const name = route.player;
+    headBusy.value = true;
+    try {
+      const info = await apiSend<PlayerHeadRefresh>("POST", playerHeadApiUrl(server, name, "refresh"));
+      store(info, server, name);
+      const good = info.outcome === "changed" || info.outcome === "unchanged";
+      if (good) notify.ok(t("players.head.refreshed"), outcomeText(info.outcome));
+      else notify.warn(t("players.head.refreshed"), outcomeText(info.outcome));
+    } catch (err) {
+      notify.fail(t("players.head.refreshFailed"), err);
+    } finally {
+      headBusy.value = false;
+    }
+  }
+
+  return { headBusy, refresh };
+}
+
 export function usePlayerHead(route: PlayerRoute) {
   const { can } = useCapabilities();
-  const notify = useNotify();
   const headFailed = ref(false);
   const headInfo = ref<PlayerHeadInfo | null>(null);
-  const headBusy = ref(false);
   const isShown = (server: string, name: string) => server === route.activeServer && name === route.player;
 
   /** The head note is optional: a failed lookup just leaves it out. */
@@ -64,25 +87,11 @@ export function usePlayerHead(route: PlayerRoute) {
     }
   }
 
-  async function refresh(): Promise<void> {
-    const server = route.activeServer;
-    const name = route.player;
-    headBusy.value = true;
-    try {
-      const info = await apiSend<PlayerHeadRefresh>("POST", playerHeadApiUrl(server, name, "refresh"));
-      if (isShown(server, name)) {
-        headInfo.value = info;
-        headFailed.value = false;
-      }
-      const good = info.outcome === "changed" || info.outcome === "unchanged";
-      if (good) notify.ok(t("players.head.refreshed"), outcomeText(info.outcome));
-      else notify.warn(t("players.head.refreshed"), outcomeText(info.outcome));
-    } catch (err) {
-      notify.fail(t("players.head.refreshFailed"), err);
-    } finally {
-      headBusy.value = false;
-    }
-  }
+  const { headBusy, refresh } = useHeadRefresh(route, (info, server, name) => {
+    if (!isShown(server, name)) return;
+    headInfo.value = info;
+    headFailed.value = false;
+  });
 
   return reactive({
     headFailed,
