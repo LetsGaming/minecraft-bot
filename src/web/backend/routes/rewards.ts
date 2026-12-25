@@ -45,6 +45,7 @@ import { currentSession } from "../auth/auth.js";
 import { sessionHolds } from "../auth/capabilities.js";
 import { Conflict, Forbidden, HttpError, ValidationFailed } from "../errors.js";
 import { IdParams, RewardsImpactBody, RewardsWriteBody, SharedRewardsWriteBody } from "./schemas.js";
+import type { Api } from "./api.js";
 import { auditedAction, requireServer } from "./support.js";
 
 /** "12 items, 13 streak days, bonus 5 %", what the saved document holds, for the audit log. */
@@ -100,7 +101,12 @@ async function write(scope: RewardsScope, pool: unknown, baseHash: string): Prom
 
 export function registerRewardsRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerSharedReads(api);
+  registerSharedWrite(api);
+  registerServerRewards(api);
+}
 
+function registerSharedReads(api: Api): void {
   api.get(
     "/api/rewards",
     { config: { capability: "config:read", scope: "global" } },
@@ -128,7 +134,9 @@ export function registerRewardsRoutes(app: FastifyInstance): void {
       }
     },
   );
+}
 
+function registerSharedWrite(api: Api): void {
   api.put(
     "/api/rewards",
     {
@@ -162,7 +170,9 @@ export function registerRewardsRoutes(app: FastifyInstance): void {
       }
     },
   );
+}
 
+function registerServerRewards(api: Api): void {
   api.get(
     "/api/servers/:id/rewards",
     {

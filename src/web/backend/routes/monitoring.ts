@@ -28,6 +28,7 @@ import { collectStatus, unknownStatus } from "../status/status.js";
 import { currentSession } from "../auth/auth.js";
 import { visibleServerIds } from "../auth/capabilities.js";
 import { ServerIdParams, LimitQuery } from "./schemas.js";
+import type { Api } from "./api.js";
 import { clampIntParam } from "./query.js";
 import { serverNotFound } from "./support.js";
 
@@ -40,7 +41,12 @@ function knownServer(serverId: string): void {
 
 export function registerMonitoringRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerStatus(api);
+  registerServerHistory(api);
+  registerAuditLog(api);
+}
 
+function registerStatus(api: Api): void {
   // "any": a per-server grantee may reach this, and the handler filters the
   // collection to what they hold server:read on (RBAC-02, visibleServerIds).
   api.get(
@@ -65,7 +71,9 @@ export function registerMonitoringRoutes(app: FastifyInstance): void {
       };
     },
   );
+}
 
+function registerServerHistory(api: Api): void {
   api.get(
     "/api/uptime/:serverId",
     {
@@ -91,7 +99,9 @@ export function registerMonitoringRoutes(app: FastifyInstance): void {
       return { serverId, series: store.servers[serverId] ?? [] };
     },
   );
+}
 
+function registerAuditLog(api: Api): void {
   // The audit log is fleet-wide, so reading it is a fleet-wide grant:
   // "global" checks the wildcard block only. A single-server grantee must not
   // learn what happened on servers they were not given.

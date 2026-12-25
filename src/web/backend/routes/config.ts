@@ -45,6 +45,7 @@ import { readConfigSchema } from "../config/configSchema.js";
 import { toSafeConfig, mergeSecretPlaceholders } from "../config/safeConfig.js";
 import type { RawBotConfig } from "@mcbot/core/types/index.js";
 import { ConfigWriteBody, IdParams, MutationResult } from "./schemas.js";
+import type { Api } from "./api.js";
 import type { CapabilityRule } from "../auth/capabilities.js";
 import { auditAction } from "./support.js";
 
@@ -87,9 +88,48 @@ async function applyConfigWrite(
   return { ok: true, changed, warnings: entry.warnings };
 }
 
+/** A history entry as a config that can be written again: found, readable and still valid. */
+function loadRollbackCandidate(id: number): { candidate: RawBotConfig; warnings: string[] } {
+  const snapshot = getConfigSnapshot(id);
+  if (snapshot === null) {
+    throw new NotFound(
+      `Config history entry ${id} not found — it may have aged out ` +
+        `(history is kept for ${CONFIG_HISTORY_RETENTION_DAYS} days).`,
+    );
+  }
+
+  let candidate: RawBotConfig;
+  try {
+    // A config snapshot this app itself wrote to the history table; assert
+    // the shape on parse. It's validated as a candidate below before being
+    // applied, and an unparseable snapshot throws a clear 500.
+    candidate = JSON.parse(snapshot) as RawBotConfig;
+  } catch {
+    throw new HttpError(500, "Stored config snapshot is unreadable.");
+  }
+
+  const result = validateCandidate(candidate);
+  if (!result.valid) {
+    // A snapshot that no longer validates (e.g. it references a server
+    // since removed) surface why rather than a bare 422.
+    throw new HttpError(
+      422,
+      "The snapshot is no longer valid against the current schema.",
+      { errors: result.errors },
+    );
+  }
+
+  return { candidate, warnings: result.warnings };
+}
+
 export function registerConfigRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerConfigReads(api);
+  registerConfigWrite(api);
+  registerConfigHistory(api);
+}
 
+function registerConfigReads(api: Api): void {
   api.get("/api/config", { config: BOT_CONFIG }, async () => ({
     hash: configFileHash(),
     config: toSafeConfig(readRawConfig()),
@@ -134,7 +174,9 @@ export function registerConfigRoutes(app: FastifyInstance): void {
     }
     return schema;
   });
+}
 
+function registerConfigWrite(api: Api): void {
   api.put(
     "/api/config",
     {
@@ -178,7 +220,9 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       });
     },
   );
+}
 
+function registerConfigHistory(api: Api): void {
   // ── Config rollback history ──────────────────────────────────────────────
   // Snapshots of the config as it was before each write (last few days only;
   // see configHistory.ts). Reverting one restores that earlier state.
@@ -205,40 +249,13 @@ export function registerConfigRoutes(app: FastifyInstance): void {
       if (!Number.isInteger(id)) {
         throw new BadRequest("Invalid history entry id.");
       }
-      const snapshot = getConfigSnapshot(id);
-      if (snapshot === null) {
-        throw new NotFound(
-          `Config history entry ${id} not found — it may have aged out ` +
-            `(history is kept for ${CONFIG_HISTORY_RETENTION_DAYS} days).`,
-        );
-      }
-
-      let candidate: RawBotConfig;
-      try {
-        // A config snapshot this app itself wrote to the history table; assert
-        // the shape on parse. It's validated as a candidate below before being
-        // applied, and an unparseable snapshot throws a clear 500.
-        candidate = JSON.parse(snapshot) as RawBotConfig;
-      } catch {
-        throw new HttpError(500, "Stored config snapshot is unreadable.");
-      }
-
-      const result = validateCandidate(candidate);
-      if (!result.valid) {
-        // A snapshot that no longer validates (e.g. it references a server
-        // since removed) surface why rather than a bare 422.
-        throw new HttpError(
-          422,
-          "The snapshot is no longer valid against the current schema.",
-          { errors: result.errors },
-        );
-      }
+      const { candidate, warnings } = loadRollbackCandidate(id);
 
       return withConfigWriteLock(async () => {
         return applyConfigWrite(candidate, currentSession(req), {
           note: `rollback to #${id}`,
           audit: `config rollback to #${id}`,
-          warnings: result.warnings,
+          warnings,
         });
       });
     },

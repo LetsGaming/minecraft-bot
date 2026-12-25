@@ -28,6 +28,7 @@ import {
 import { capabilityMap } from "../auth/capabilities.js";
 import { listBotGuilds } from "../auth/discordRest.js";
 import { OAuthCallbackQuery } from "./schemas.js";
+import type { Api } from "./api.js";
 import { DISCORD_OAUTH_AUTHORIZE_URL } from "@mcbot/schema";
 
 // Permissions the bot needs when joining a new guild. This is the
@@ -46,13 +47,25 @@ const INVITE_PERMISSIONS = (
 
 export function registerAuthRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerLogin(api);
+  registerCallback(api);
+  registerSessionInfo(api);
+}
 
+function registerLogin(api: Api): void {
   api.get("/auth/login", async (_req, reply) => {
     const { url, nonce } = buildAuthorizeUrl();
     setOAuthStateCookie(reply, nonce);
     return reply.redirect(url);
   });
 
+  api.post("/auth/logout", async (_req, reply) => {
+    clearSessionCookie(reply);
+    return { ok: true };
+  });
+}
+
+function registerCallback(api: Api): void {
   api.get(
     "/auth/callback",
     { schema: { querystring: OAuthCallbackQuery } },
@@ -88,12 +101,9 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       return reply.redirect("/");
     },
   );
+}
 
-  api.post("/auth/logout", async (_req, reply) => {
-    clearSessionCookie(reply);
-    return { ok: true };
-  });
-
+function registerSessionInfo(api: Api): void {
   api.get("/api/me", async (req) => {
     const session = currentSession(req);
     // The frontend uses `sysadmin` to decide which tabs to show, and

@@ -12,23 +12,16 @@
 import type { FastifyInstance } from "fastify";
 import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
-import {
-  readRawConfig,
-  validateCandidate,
-  writeConfig,
-  withConfigWriteLock,
-} from "@mcbot/core/utils/config/configService.js";
+import { readRawConfig, withConfigWriteLock } from "@mcbot/core/utils/config/configService.js";
 import { guildConfigHash } from "@mcbot/core/utils/config/guildConfigHash.js";
-import { recordAdminAction } from "@mcbot/core/utils/stores/adminAudit.js";
-import { log } from "@mcbot/core/utils/logger.js";
-import { currentSession, isSysadmin, canManageGuild, guildScopeFresh } from "../auth/auth.js";
+import { currentSession, isSysadmin, canManageGuild } from "../auth/auth.js";
 import { listBotGuilds, discordHttpError } from "../auth/discordRest.js";
 import { readConfigSchema } from "../config/configSchema.js";
-import { HttpError, Forbidden, Conflict, ValidationFailed, ServiceUnavailable } from "../errors.js";
-import type { RawBotConfig, GuildConfig } from "@mcbot/core/types/index.js";
+import { Forbidden, ServiceUnavailable } from "../errors.js";
 import { GUILD_FEATURE_KEYS } from "@mcbot/schema";
 import { IdParams, GuildConfigWriteBody, MutationResult } from "./schemas.js";
-import { applyManagerLimits } from "./guildManagerLimits.js";
+import { assertMayWriteGuild, saveGuildBlock } from "./guildConfigWrite.js";
+import type { Api } from "./api.js";
 
 // A feature counts as on when its key is present; statusEmbed only when
 // explicitly enabled.
@@ -42,29 +35,14 @@ function enabledFeatures(block: Record<string, unknown> | undefined): string[] {
   });
 }
 
-/**
- * Validation output limited to one guild's block. When the config is
- * invalid only elsewhere, the manager gets a plain explanation instead of
- * someone else's errors.
- */
-function scopedToGuild(
-  result: { valid: boolean; errors: string[]; warnings: string[] },
-  guildId: string,
-): { errors: string[]; warnings: string[] } {
-  const mine = (line: string): boolean => line.includes(`guilds.${guildId}.`) || line.includes(`guilds.${guildId} `);
-  const errors = result.errors.filter(mine);
-  return {
-    errors:
-      errors.length > 0 || result.valid
-        ? errors
-        : ["The bot's config has a problem outside this guild's settings. Ask a bot administrator to fix it."],
-    warnings: result.warnings.filter(mine),
-  };
-}
-
 export function registerGuildConfigRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerGuildList(api);
+  registerGuildRead(api);
+  registerGuildWrite(api);
+}
 
+function registerGuildList(api: Api): void {
   /**
    * The guilds the current user may configure, each flagged configured
    * and with its enabled-feature keys, everything GuildsView and the
@@ -95,7 +73,9 @@ export function registerGuildConfigRoutes(app: FastifyInstance): void {
       })),
     };
   });
+}
 
+function registerGuildRead(api: Api): void {
   /** One guild's config block (+ a hash of that block for concurrency). */
   // Guild-managers (non-sysadmin) can't reach /api/config/schema, so expose
   // just the GuildConfig definition + all definitions (for $ref resolution)
@@ -126,7 +106,9 @@ export function registerGuildConfigRoutes(app: FastifyInstance): void {
       return { hash: guildConfigHash(block), guildConfig: block };
     },
   );
+}
 
+function registerGuildWrite(api: Api): void {
   /** Replace one guild's config block, validated and concurrency-checked. */
   api.put(
     "/api/guilds/:id/config",
@@ -134,104 +116,14 @@ export function registerGuildConfigRoutes(app: FastifyInstance): void {
     async (req) => {
       const session = currentSession(req);
       const guildId = req.params.id;
-      if (!canManageGuild(session, guildId)) {
-        throw new Forbidden("You don't manage that guild.");
-      }
-      // A non-sysadmin's captured guild scope must still be fresh to WRITE
-      // (SEC-03): if it has aged out, a demoted manager could otherwise keep
-      // write access for the whole session, so require a re-login to re-derive
-      // current permissions.
-      if (!isSysadmin(session) && !guildScopeFresh(session)) {
-        throw new Forbidden(
-          "Your guild permissions may be out of date — please log in again.",
-        );
-      }
-
-      const { baseHash, guildConfig } = req.body;
+      assertMayWriteGuild(session, guildId);
+      const { baseHash } = req.body;
 
       // The check and the write happen under one lock (AUD-014): saves for
       // two different guilds must not both build from the same file.
-      return withConfigWriteLock(async () => {
-        // Build the new config from the current one on disk, replacing ONLY
-        // this guild's block. The manager can't touch other guilds, servers,
-        // or top-level settings; those are copied through untouched. Then
-        // the whole thing is validated as one.
-        const current = readRawConfig();
-
-        // Optimistic concurrency on this guild's own block: another save only
-        // conflicts when it touched the same guild.
-        const currentHash = guildConfigHash((current.guilds ?? {})[guildId]);
-        if (baseHash !== currentHash) {
-          throw new Conflict(
-            "This guild's config changed since you loaded it. Reload and re-apply.",
-            { currentHash },
-          );
-        }
-
-        // The request body is object-checked by the schema; its shape is
-        // GuildConfig's, which validateCandidate checks below.
-        let block = guildConfig as GuildConfig;
-        if (!isSysadmin(session)) {
-          const limited = applyManagerLimits(current, guildId, block);
-          if (limited.errors.length > 0) throw new ValidationFailed(limited.errors);
-          block = limited.block;
-        }
-
-        // Splice the submitted block into the current config and validate the
-        // whole thing as one candidate below. `guildConfig` is the request body
-        // (object-checked by the schema); the merged object is RawBotConfig-shaped
-        // by construction (spread of current + one guild key).
-        const merged: RawBotConfig = {
-          ...current,
-          guilds: {
-            ...(current.guilds ?? {}),
-            [guildId]: block,
-          },
-        } as RawBotConfig;
-
-        const result = validateCandidate(merged);
-        // AUD-019: a guild manager sees what concerns their guild only, not
-        // other guilds' ids or every server id in the config.
-        const shown = isSysadmin(session)
-          ? result
-          : scopedToGuild(result, guildId);
-        if (!result.valid) {
-          throw new ValidationFailed(shown.errors);
-        }
-
-        let changed = true;
-        try {
-          ({ changed } = await writeConfig(merged, {
-            byTag: session.tag,
-            byId: session.uid,
-            note: `guild config write (${guildId})`,
-          }));
-        } catch (err) {
-          // Surface the actionable write error (e.g. read-only config path),
-          // logged, mirroring the full-config PUT, not a generic 500.
-          const msg =
-            err instanceof Error ? err.message : "Failed to write guild config.";
-          log.error("web", `Guild config write failed: ${msg}`);
-          // The message names the config file's path, which only a sysadmin
-          // may see (AUD-019).
-          throw new HttpError(
-            500,
-            isSysadmin(session)
-              ? msg
-              : "The config could not be saved. A bot administrator can find the reason in the dashboard log.",
-          );
-        }
-        // Only audit an actual change, a Save with no edits is a no-op.
-        if (changed) {
-          await recordAdminAction({
-            action: "guild config write (dashboard)",
-            by: session.tag,
-            byId: session.uid,
-            guildId,
-          });
-        }
-        return { ok: true, changed, warnings: shown.warnings };
-      });
+      return withConfigWriteLock(() =>
+        saveGuildBlock(session, guildId, { baseHash, guildConfig: req.body.guildConfig }),
+      );
     },
   );
 }

@@ -10,6 +10,7 @@
 import type { FastifyInstance } from "fastify";
 import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
+import type { Static } from "@sinclair/typebox";
 import {
   supportsUpgrade,
   startUpgrade,
@@ -19,6 +20,7 @@ import {
 import { ApiError } from "@mcbot/core/utils/server/access/apiClient.js";
 import { NotFound, Conflict } from "../errors.js";
 import { IdParams, UpgradeStartBody, UpgradeJobParams, UpgradePollQuery } from "./schemas.js";
+import type { Api } from "./api.js";
 import { busyConflict } from "./busy.js";
 import { capabilityProbe } from "./capabilityProbe.js";
 import { auditedAction, requireServer, wrapperCall } from "./support.js";
@@ -32,9 +34,23 @@ function sinceOf(query: { since?: string }): number {
   return query.since ? Number(query.since) : 0;
 }
 
+/** The wrapper's start request: only the options the caller set. */
+function upgradeRequest(body: Static<typeof UpgradeStartBody>) {
+  return {
+    mcVersion: body.mcVersion,
+    ...(body.expectUnavailable ? { expectUnavailable: body.expectUnavailable } : {}),
+    ...(body.countdownSeconds !== undefined ? { countdownSeconds: body.countdownSeconds } : {}),
+    ...(body.prunePlan ? { prunePlan: body.prunePlan } : {}),
+  };
+}
+
 export function registerUpgradeRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerUpgradeStart(api);
+  registerUpgradeProgress(api);
+}
 
+function registerUpgradeStart(api: Api): void {
   api.get(
     "/api/servers/:id/upgrade/support",
     {
@@ -67,14 +83,7 @@ export function registerUpgradeRoutes(app: FastifyInstance): void {
         "Upgrade start",
         { server: req.params.id, mcVersion: req.body.mcVersion },
         () =>
-          startUpgrade(server.config, {
-            mcVersion: req.body.mcVersion,
-            ...(req.body.expectUnavailable ? { expectUnavailable: req.body.expectUnavailable } : {}),
-            ...(req.body.countdownSeconds !== undefined
-              ? { countdownSeconds: req.body.countdownSeconds }
-              : {}),
-            ...(req.body.prunePlan ? { prunePlan: req.body.prunePlan } : {}),
-          }),
+          startUpgrade(server.config, upgradeRequest(req.body)),
         {
           translate: (err) => {
             if (err instanceof ApiError && err.status === 404 && req.body.prunePlan) {
@@ -86,7 +95,9 @@ export function registerUpgradeRoutes(app: FastifyInstance): void {
       );
     },
   );
+}
 
+function registerUpgradeProgress(api: Api): void {
   api.get(
     "/api/servers/:id/upgrade/current",
     {

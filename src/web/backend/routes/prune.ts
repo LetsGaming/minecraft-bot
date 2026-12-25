@@ -41,6 +41,7 @@ import {
   PruneTileParams,
   PruneScanParams,
 } from "./schemas.js";
+import type { Api } from "./api.js";
 
 const pruneProbe = capabilityProbe(
   (cfg) => supportsPrune(cfg),
@@ -49,7 +50,16 @@ const pruneProbe = capabilityProbe(
 
 export function registerPruneRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerPruneSettings(api);
+  registerPruneScans(api);
+  registerPruneReads(api);
+  registerPruneScanJob(api);
+  registerPruneMapViews(api);
+  registerPrunePlanViews(api);
+  registerPruneApply(api);
+}
 
+function registerPruneSettings(api: Api): void {
   api.get(
     "/api/servers/:id/prune/support",
     {
@@ -90,7 +100,9 @@ export function registerPruneRoutes(app: FastifyInstance): void {
       );
     },
   );
+}
 
+function registerPruneScans(api: Api): void {
   api.post(
     "/api/servers/:id/prune/scans",
     {
@@ -108,7 +120,9 @@ export function registerPruneRoutes(app: FastifyInstance): void {
       });
     },
   );
+}
 
+function registerPruneReads(api: Api): void {
   api.get(
     "/api/servers/:id/prune/dimensions",
     {
@@ -134,7 +148,9 @@ export function registerPruneRoutes(app: FastifyInstance): void {
       return wrapperCall("Prune status", { server: req.params.id }, () => getPruneStatus(server.config));
     },
   );
+}
 
+function registerPruneScanJob(api: Api): void {
   api.post(
     "/api/servers/:id/prune/scans/:jobId/cancel",
     {
@@ -168,7 +184,9 @@ export function registerPruneRoutes(app: FastifyInstance): void {
       return job;
     },
   );
+}
 
+function registerPruneMapViews(api: Api): void {
   api.get(
     "/api/servers/:id/prune/tiles/:dimension/:rx/:rz",
     {
@@ -191,7 +209,9 @@ export function registerPruneRoutes(app: FastifyInstance): void {
       return reply.type("image/png").send(tile.png);
     },
   );
+}
 
+function registerPrunePlanViews(api: Api): void {
   api.get(
     "/api/servers/:id/prune/plans/:planId/chunk",
     {
@@ -225,7 +245,9 @@ export function registerPruneRoutes(app: FastifyInstance): void {
       return map;
     },
   );
+}
 
+function registerPruneApply(api: Api): void {
   api.post(
     "/api/servers/:id/prune",
     {

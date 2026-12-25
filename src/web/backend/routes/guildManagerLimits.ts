@@ -49,6 +49,41 @@ function keepRelayGroups(
   }
 }
 
+function keepSysadminKeys(
+  guildId: string,
+  before: GuildConfig | undefined,
+  block: GuildConfig,
+  errors: string[],
+): void {
+  for (const key of SYSADMIN_ONLY_GUILD_KEYS) {
+    if (block[key] === undefined) {
+      if (before?.[key] !== undefined) block[key] = before[key];
+    } else if (JSON.stringify(block[key]) !== JSON.stringify(before?.[key])) {
+      errors.push(`guilds.${guildId}.${key} can only be changed by a bot admin.`);
+    }
+  }
+}
+
+function checkServerReferences(
+  current: RawBotConfig,
+  guildId: string,
+  block: GuildConfig,
+  errors: string[],
+): void {
+  const known = new Set(Object.keys(current.servers ?? {}));
+  const scope = allowedServerIdsIn(current.guilds, guildId);
+  for (const id of referencedServerIds(block)) {
+    if (!known.has(id)) {
+      errors.push(`guilds.${guildId} references unknown server "${id}".`);
+    } else if (scope && !scope.has(id)) {
+      errors.push(
+        `guilds.${guildId} references server "${id}", which this guild may ` +
+          `not use. Only a bot admin can give a guild access to another server.`,
+      );
+    }
+  }
+}
+
 /**
  * Apply what a non-sysadmin may not change in their own guild block. Returns
  * the block to write and the reasons the write is refused (empty when it may
@@ -71,28 +106,11 @@ export function applyManagerLimits(
   const errors: string[] = [];
   const before = (current.guilds ?? {})[guildId];
   const block: GuildConfig = { ...submitted };
-  for (const key of SYSADMIN_ONLY_GUILD_KEYS) {
-    if (block[key] === undefined) {
-      if (before?.[key] !== undefined) block[key] = before[key];
-    } else if (JSON.stringify(block[key]) !== JSON.stringify(before?.[key])) {
-      errors.push(`guilds.${guildId}.${key} can only be changed by a bot admin.`);
-    }
-  }
+  keepSysadminKeys(guildId, before, block, errors);
 
   if (block.chatBridge !== undefined) block.chatBridge = structuredClone(block.chatBridge);
   keepRelayGroups(guildId, before, block, errors);
 
-  const known = new Set(Object.keys(current.servers ?? {}));
-  const scope = allowedServerIdsIn(current.guilds, guildId);
-  for (const id of referencedServerIds(block)) {
-    if (!known.has(id)) {
-      errors.push(`guilds.${guildId} references unknown server "${id}".`);
-    } else if (scope && !scope.has(id)) {
-      errors.push(
-        `guilds.${guildId} references server "${id}", which this guild may ` +
-          `not use. Only a bot admin can give a guild access to another server.`,
-      );
-    }
-  }
+  checkServerReferences(current, guildId, block, errors);
   return { block, errors };
 }
