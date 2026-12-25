@@ -30,6 +30,41 @@ export interface HostResources {
 const isFiniteNumber = (v: unknown): v is number =>
   typeof v === "number" && Number.isFinite(v);
 
+type FilesystemFigures = Pick<FilesystemUsage, "usedPercent" | "availableBytes" | "totalBytes">;
+
+/** The three `df` figures of a record, or null when any is not a finite number. */
+function filesystemFigures(f: Record<string, unknown>): FilesystemFigures | null {
+  if (
+    !isFiniteNumber(f.usedPercent) ||
+    !isFiniteNumber(f.availableBytes) ||
+    !isFiniteNumber(f.totalBytes)
+  ) {
+    return null;
+  }
+  return {
+    usedPercent: f.usedPercent,
+    availableBytes: f.availableBytes,
+    totalBytes: f.totalBytes,
+  };
+}
+
+function diskWithFilesystem(
+  d: Record<string, unknown>,
+  path: string,
+  f: Record<string, unknown>,
+): DiskUsage | null {
+  const figures = filesystemFigures(f);
+  if (!figures) return null;
+  return {
+    path,
+    sizeBytes: isFiniteNumber(d.sizeBytes) ? d.sizeBytes : null,
+    filesystem: {
+      mountPoint: typeof f.mountPoint === "string" ? f.mountPoint : "",
+      ...figures,
+    },
+  };
+}
+
 /**
  * One disk entry from either wrapper generation, or null if neither shape
  * is complete enough to render honestly.
@@ -41,43 +76,16 @@ export function normaliseDisk(raw: unknown): DiskUsage | null {
 
   const fs = d.filesystem;
   if (typeof fs === "object" && fs !== null) {
-    const f = fs as Record<string, unknown>;
-    if (
-      !isFiniteNumber(f.usedPercent) ||
-      !isFiniteNumber(f.availableBytes) ||
-      !isFiniteNumber(f.totalBytes)
-    ) {
-      return null;
-    }
-    return {
-      path: d.path,
-      sizeBytes: isFiniteNumber(d.sizeBytes) ? d.sizeBytes : null,
-      filesystem: {
-        mountPoint: typeof f.mountPoint === "string" ? f.mountPoint : "",
-        usedPercent: f.usedPercent,
-        availableBytes: f.availableBytes,
-        totalBytes: f.totalBytes,
-      },
-    };
+    return diskWithFilesystem(d, d.path, fs as Record<string, unknown>);
   }
 
   // v1: flat df figures, no directory size and no mount point.
-  if (
-    !isFiniteNumber(d.usedPercent) ||
-    !isFiniteNumber(d.availableBytes) ||
-    !isFiniteNumber(d.totalBytes)
-  ) {
-    return null;
-  }
+  const figures = filesystemFigures(d);
+  if (!figures) return null;
   return {
     path: d.path,
     sizeBytes: null,
-    filesystem: {
-      mountPoint: "",
-      usedPercent: d.usedPercent,
-      availableBytes: d.availableBytes,
-      totalBytes: d.totalBytes,
-    },
+    filesystem: { mountPoint: "", ...figures },
   };
 }
 

@@ -10,17 +10,13 @@
  */
 
 import { getServerInstance } from "../server/server.js";
-import {
-  readConfigFile,
-  writeConfigFile,
-} from "../server/serverAccess.js";
-import { applyConfigEdits, parseConfig } from "../configfmt/index.js";
+import { writeConfigFile } from "../server/serverAccess.js";
+import { groupByFile, planFile, type FilePlan } from "./flushPlan.js";
+import { applyConfigEdits } from "../configfmt/index.js";
 import {
   pendingForServer,
-  planMerge,
   dropEdits,
   type EditConflict,
-  type MergePlan,
   type QueuedEdit,
 } from "../stores/queuedEdits.js";
 import { recordAdminAction } from "../stores/adminAudit.js";
@@ -50,53 +46,110 @@ export interface FlushResult {
 export type QueuedEditFilter = (edit: QueuedEdit) => boolean;
 const allowAll: QueuedEditFilter = () => true;
 
-type ConfigRead = Awaited<ReturnType<typeof readConfigFile>>;
-
-/** What a flush or a preview may do with one file's queued edits. */
-type FilePlan =
-  | { kind: "unreadable"; error: unknown }
-  | { kind: "readOnly" }
-  | { kind: "ready"; current: ConfigRead; plan: MergePlan; etag: ConfigRead["etag"] };
-
-/**
- * Read one file and decide what its queued edits would do: the single gate
- * both the flush and the preview go through, so they cannot disagree.
- *
- * The same refusals a live save makes apply: a file that became read-only or
- * unparseable since the edit was queued keeps its edits.
- */
-async function planFile(
-  server: NonNullable<ReturnType<typeof getServerInstance>>,
-  fileId: string,
-  queued: readonly QueuedEdit[],
-): Promise<FilePlan> {
-  let current: ConfigRead;
-  try {
-    current = await readConfigFile(server.config, fileId);
-  } catch (error) {
-    return { kind: "unreadable", error };
-  }
-
-  let parsed: ReturnType<typeof parseConfig>;
-  try {
-    parsed = parseConfig(current.file.relPath, current.text);
-  } catch (error) {
-    return { kind: "unreadable", error };
-  }
-  if (current.file.editable === false || parsed.warning) return { kind: "readOnly" };
-
-  const values = new Map(parsed.nodes.map((n) => [JSON.stringify(n.path), n.value] as const));
-  return { kind: "ready", current, plan: planMerge(queued, values), etag: current.etag };
+interface FileOutcome {
+  conflicts: readonly EditConflict[];
+  applied: number;
+  /** The file's edits stay queued. */
+  skipped: boolean;
 }
 
-function groupByFile(edits: QueuedEdit[]): Map<string, QueuedEdit[]> {
-  const byFile = new Map<string, QueuedEdit[]>();
-  for (const edit of edits) {
-    const list = byFile.get(edit.fileId) ?? [];
-    list.push(edit);
-    byFile.set(edit.fileId, list);
+type ReadyPlan = Extract<FilePlan, { kind: "ready" }>;
+type Server = NonNullable<ReturnType<typeof getServerInstance>>;
+
+function skippedFile(conflicts: readonly EditConflict[] = []): FileOutcome {
+  return { conflicts, applied: 0, skipped: true };
+}
+
+async function flushFile(
+  server: Server,
+  serverId: string,
+  author: FlushAuthor,
+  fileId: string,
+  queued: readonly QueuedEdit[],
+): Promise<FileOutcome> {
+  const filePlan = await planFile(server, fileId, queued);
+  if (filePlan.kind === "unreadable") {
+    // Still unreachable, or this one file is gone. Leave the edits queued.
+    log.warn("web", `Flush skipped ${fileId} on ${serverId}: ${errMsg(filePlan.error)}`);
+    return skippedFile();
   }
-  return byFile;
+  if (filePlan.kind === "readOnly") {
+    log.warn("web", `Flush skipped ${fileId} on ${serverId}: the file is read-only in the editor now`);
+    return skippedFile();
+  }
+
+  const { plan } = filePlan;
+
+  // Edits the disk already satisfies are done, not pending. Dropping them
+  // here stops a duplicate change churning the mtime and burning a snapshot.
+  dropEdits(plan.alreadyApplied.map((e) => e.id));
+
+  if (plan.apply.length === 0) return { conflicts: plan.conflicts, applied: 0, skipped: false };
+
+  if (!(await writeMerged(server, serverId, fileId, filePlan))) {
+    return skippedFile(plan.conflicts);
+  }
+
+  dropEdits(plan.apply.map((e) => e.id));
+  forget(serverId, `configFile:${fileId}`);
+  await auditFlush(serverId, author, fileId, filePlan);
+  return { conflicts: plan.conflicts, applied: plan.apply.length, skipped: false };
+}
+
+/** Splice the clean edits into the file and write it. False when nothing was written. */
+async function writeMerged(
+  server: Server,
+  serverId: string,
+  fileId: string,
+  { current, plan, etag }: ReadyPlan,
+): Promise<boolean> {
+  const edits = plan.apply.map((e) => ({ path: e.keyPath, value: e.newValue }));
+  let next: string;
+  try {
+    next = applyConfigEdits(current.file.relPath, current.text, edits);
+  } catch (err) {
+    // The file's shape changed enough that the splice no longer fits. That
+    // is a conflict in everything but name, so leave it for a human.
+    log.warn("web", `Flush could not splice ${fileId} on ${serverId}: ${errMsg(err)}`);
+    return false;
+  }
+
+  // One refused file (too large, a protected key, the wrapper going away
+  // again) must not abort the rest of the flush (AUD-013).
+  let result;
+  try {
+    result = await writeConfigFile(server.config, fileId, next, etag);
+  } catch (err) {
+    log.warn("web", `Flush could not write ${fileId} on ${serverId}: ${errMsg(err)}`);
+    return false;
+  }
+  if (!result.ok) {
+    // Someone wrote between our read and our write. Nothing is lost.
+    log.warn("web", `Flush lost the race on ${fileId}; edits stay queued.`);
+    return false;
+  }
+  return true;
+}
+
+async function auditFlush(
+  serverId: string,
+  author: FlushAuthor,
+  fileId: string,
+  { current, plan }: ReadyPlan,
+): Promise<void> {
+  // The write already happened; a failing audit line must not skip the
+  // remaining files or the cache invalidation below.
+  try {
+    await recordAdminAction({
+      action: "mod config edit (queued, applied)",
+      server: serverId,
+      by: author.tag,
+      byId: author.uid,
+      detail: `${current.file.relPath}: ${plan.apply.length} queued key(s)`,
+    });
+  } catch (err) {
+    log.warn("web", `Could not audit the flush of ${fileId} on ${serverId}: ${errMsg(err)}`);
+  }
 }
 
 /**
@@ -120,74 +173,10 @@ export async function flushQueuedEdits(serverId: string, author: FlushAuthor, al
   let skipped = 0;
 
   for (const [fileId, queued] of byFile) {
-    const filePlan = await planFile(server, fileId, queued);
-    if (filePlan.kind === "unreadable") {
-      // Still unreachable, or this one file is gone. Leave the edits queued.
-      log.warn("web", `Flush skipped ${fileId} on ${serverId}: ${errMsg(filePlan.error)}`);
-      skipped += 1;
-      continue;
-    }
-    if (filePlan.kind === "readOnly") {
-      log.warn("web", `Flush skipped ${fileId} on ${serverId}: the file is read-only in the editor now`);
-      skipped += 1;
-      continue;
-    }
-
-    const { current, plan, etag } = filePlan;
-    conflicts.push(...plan.conflicts);
-
-    // Edits the disk already satisfies are done, not pending. Dropping them
-    // here stops a duplicate change churning the mtime and burning a snapshot.
-    dropEdits(plan.alreadyApplied.map((e) => e.id));
-
-    if (plan.apply.length === 0) continue;
-
-    const edits = plan.apply.map((e) => ({ path: e.keyPath, value: e.newValue }));
-    let next: string;
-    try {
-      next = applyConfigEdits(current.file.relPath, current.text, edits);
-    } catch (err) {
-      // The file's shape changed enough that the splice no longer fits. That
-      // is a conflict in everything but name, so leave it for a human.
-      log.warn("web", `Flush could not splice ${fileId} on ${serverId}: ${errMsg(err)}`);
-      skipped += 1;
-      continue;
-    }
-
-    // One refused file (too large, a protected key, the wrapper going away
-    // again) must not abort the rest of the flush (AUD-013).
-    let result;
-    try {
-      result = await writeConfigFile(server.config, fileId, next, etag);
-    } catch (err) {
-      log.warn("web", `Flush could not write ${fileId} on ${serverId}: ${errMsg(err)}`);
-      skipped += 1;
-      continue;
-    }
-    if (!result.ok) {
-      // Someone wrote between our read and our write. Nothing is lost.
-      log.warn("web", `Flush lost the race on ${fileId}; edits stay queued.`);
-      skipped += 1;
-      continue;
-    }
-
-    applied += plan.apply.length;
-    dropEdits(plan.apply.map((e) => e.id));
-    forget(serverId, `configFile:${fileId}`);
-
-    // The write already happened; a failing audit line must not skip the
-    // remaining files or the cache invalidation below.
-    try {
-      await recordAdminAction({
-        action: "mod config edit (queued, applied)",
-        server: serverId,
-        by: author.tag,
-        byId: author.uid,
-        detail: `${current.file.relPath}: ${edits.length} queued key(s)`,
-      });
-    } catch (err) {
-      log.warn("web", `Could not audit the flush of ${fileId} on ${serverId}: ${errMsg(err)}`);
-    }
+    const outcome = await flushFile(server, serverId, author, fileId, queued);
+    conflicts.push(...outcome.conflicts);
+    applied += outcome.applied;
+    if (outcome.skipped) skipped += 1;
   }
 
   forget(serverId, "configIndex");
