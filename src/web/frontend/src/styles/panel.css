@@ -1,0 +1,11 @@
+/* A titled panel on a monitoring page, with the dim note next to its heading. */
+.h-meta { margin-left: var(--space-2); color: var(--text-dim); font-size: var(--text-sm); font-weight: 400; }
+.panel {
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  background: var(--surface-nav);
+}
+.panel h2 { margin: 0 0 var(--space-3); font-size: var(--text-lg); font-weight: 600; }
+.section-note { margin-top: var(--space-3); }

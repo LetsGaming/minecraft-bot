@@ -1,21 +1,11 @@
-import { computed, ref, shallowRef, type Ref } from "vue";
-import { isConflict, validationErrors } from "../api";
-import { errorMessage } from "../utils/errorMessage";
-import { t } from "../i18n";
 import { registerDirtySource } from "./useUnsavedGuard";
-import { latest } from "./useLoader";
+import { clone, topLevelUnits, type DocChanges, type DocUnits, type EditConflict } from "../utils/documentUnits";
+import { useDocumentState, type DocumentState } from "./useDocumentState";
+import { useDocumentLoading, useDocumentMerge } from "./useDocumentLoading";
+import { useDocumentSave } from "./useDocumentSave";
 
-/** A queued or drafted edit whose key moved on the server while it waited. */
-export interface EditConflict {
-  keyPath: string[];
-  queued: unknown;
-  base: unknown;
-  current: unknown;
-  queuedAt: number;
-  byTag: string | null;
-  /** Which file it belongs to. Present on preview results. */
-  fileId?: string;
-}
+export { topLevelUnits };
+export type { DocChanges, DocUnits, EditConflict };
 
 /**
  * Editing one server-held JSON document without losing anyone's work.
@@ -34,24 +24,6 @@ export interface EditConflict {
  *  - loading, load failure with retry, saving and saved states,
  *  - registration with the unsaved-changes guard (tab close, tab switch).
  */
-
-export interface DocChanges {
-  /** Unit key to its new value. */
-  set: Record<string, unknown>;
-  /** Unit keys that existed in the baseline and were removed from the draft. */
-  remove: string[];
-}
-
-/**
- * How a document breaks into independently tracked fields. The default is the
- * document's top-level keys; a document whose natural fields are deeper
- * supplies its own.
- */
-export interface DocUnits<T> {
-  read(doc: T): Record<string, unknown>;
-  /** Set a unit on `doc` in place; `undefined` removes it. */
-  write(doc: T, key: string, value: unknown): void;
-}
 
 export interface LoadedDocument<T, M> {
   doc: T;
@@ -76,126 +48,14 @@ export interface EditableOptions<T> {
   guard?: boolean;
 }
 
-const clone = <V>(value: V): V =>
-  value === undefined ? value : (JSON.parse(JSON.stringify(value)) as V);
-
-function stable(value: unknown): string {
-  return JSON.stringify(value, (_key, v: unknown) =>
-    v !== null && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(
-          Object.entries(v as Record<string, unknown>).sort(([a], [b]) =>
-            a < b ? -1 : a > b ? 1 : 0,
-          ),
-        )
-      : v,
-  ) ?? "undefined";
-}
-
-/** The default units: a document's top-level keys. */
-export function topLevelUnits<T extends object>(): DocUnits<T> {
-  return {
-    read: (doc) => ({ ...(doc as Record<string, unknown>) }),
-    write: (doc, key, value) => {
-      const record = doc as Record<string, unknown>;
-      if (value === undefined) delete record[key];
-      else record[key] = value;
-    },
-  };
-}
-
-export function useEditableDocument<T extends object, M = unknown>(
-  source: EditableSource<T, M>,
-  options: EditableOptions<T> = {},
-) {
-  const units: DocUnits<T> = options.units ?? topLevelUnits<T>();
-
-  const baseline = shallowRef<T | null>(null);
-  const draft = ref<T | null>(null) as Ref<T | null>;
-  const token = ref("");
-  const meta = shallowRef<M | undefined>(undefined);
-
-  const loading = ref(false);
-  const loadError = ref("");
-  const saving = ref(false);
-  const savedFlag = ref(false);
-  const saveError = ref("");
-  const fieldErrors = ref<string[]>([]);
-  const warnings = ref<string[]>([]);
-  const conflicts = ref<EditConflict[]>([]);
-  /**
-   * The save went through but the follow-up read did not, so the token is
-   * unknown. Saving again is refused until a reload succeeds.
-   */
-  const stale = ref(false);
-
-  const ready = computed(() => baseline.value !== null && draft.value !== null);
-
-  const dirtyKeys = computed<string[]>(() => {
-    if (!baseline.value || !draft.value) return [];
-    const before = units.read(baseline.value);
-    const after = units.read(draft.value);
-    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-    return [...keys].filter((key) => stable(before[key]) !== stable(after[key]));
-  });
-  const dirty = computed(() => dirtyKeys.value.length > 0);
-  const dirtySet = computed(() => new Set(dirtyKeys.value));
-  /** True after a successful save, until the next edit. */
-  const saved = computed(() => savedFlag.value && !dirty.value);
-
-  const changes = computed<DocChanges>(() => {
-    const out: DocChanges = { set: {}, remove: [] };
-    if (!draft.value) return out;
-    const after = units.read(draft.value);
-    for (const key of dirtyKeys.value) {
-      if (after[key] === undefined) out.remove.push(key);
-      else out.set[key] = clone(after[key]);
-    }
-    return out;
-  });
-
-  function isDirty(key: string): boolean {
-    return dirtySet.value.has(key);
-  }
-
-  if (options.guard !== false) registerDirtySource(() => dirty.value);
-
-  function adopt(read: LoadedDocument<T, M>): void {
-    baseline.value = clone(read.doc);
-    draft.value = clone(read.doc);
-    token.value = read.token;
-    meta.value = read.meta;
-    conflicts.value = [];
-    stale.value = false;
-  }
-
-  const loads = latest();
-
-  /**
-   * Read the document. Replaces the draft, so callers confirm first when
-   * dirty. Only the newest read is adopted: an older answer that lands late
-   * resolves false and changes nothing.
-   */
-  async function load(): Promise<boolean> {
-    const current = loads.begin();
-    loading.value = true;
-    loadError.value = "";
-    try {
-      const read = await source.load();
-      if (!current()) return false;
-      adopt(read);
-      return true;
-    } catch (err) {
-      if (!current()) return false;
-      loadError.value = errorMessage(err);
-      return false;
-    } finally {
-      if (current()) loading.value = false;
-    }
-  }
+/** Everything that goes back to the last read or to nothing. */
+function useDocumentEdits<T extends object, M>(units: DocUnits<T>, state: DocumentState<T, M>, cancelLoads: () => void) {
+  const { baseline, draft, token, meta, loading, loadError, savedFlag, saveError } = state;
+  const { fieldErrors, warnings, conflicts, stale } = state;
 
   /** Forget the document entirely (switching to a different one). */
   function reset(): void {
-    loads.cancel();
+    cancelLoads();
     loading.value = false;
     baseline.value = null;
     draft.value = null;
@@ -223,122 +83,31 @@ export function useEditableDocument<T extends object, M = unknown>(
     fieldErrors.value = [];
   }
 
-  /**
-   * Merge a fresh server read into the draft after a 409. Fields only the
-   * server changed are adopted, fields only the user changed stay, and fields
-   * both changed to different values become conflicts. The draft is never
-   * overwritten for those.
-   */
-  function mergeRemote(remote: LoadedDocument<T, M>): void {
-    const base = baseline.value ? units.read(baseline.value) : {};
-    const mine = draft.value ? units.read(draft.value) : {};
-    const theirs = units.read(remote.doc);
-    const found: EditConflict[] = [];
-    const next = clone(draft.value as T);
+  return { reset, setField, discard };
+}
 
-    for (const key of new Set([...Object.keys(base), ...Object.keys(mine), ...Object.keys(theirs)])) {
-      const theirsChanged = stable(theirs[key]) !== stable(base[key]);
-      if (!theirsChanged) continue;
-      const mineChanged = stable(mine[key]) !== stable(base[key]);
-      if (!mineChanged || stable(mine[key]) === stable(theirs[key])) {
-        units.write(next, key, clone(theirs[key]));
-      } else {
-        found.push({
-          keyPath: key.split("."),
-          queued: mine[key],
-          base: base[key],
-          current: theirs[key],
-          queuedAt: Date.now(),
-          byTag: null,
-        });
-      }
-    }
+export function useEditableDocument<T extends object, M = unknown>(
+  source: EditableSource<T, M>,
+  options: EditableOptions<T> = {},
+) {
+  const units: DocUnits<T> = options.units ?? topLevelUnits<T>();
+  const state = useDocumentState<T, M>(units);
+  if (options.guard !== false) registerDirtySource(() => state.dirty.value);
 
-    draft.value = next;
-    baseline.value = clone(remote.doc);
-    token.value = remote.token;
-    meta.value = remote.meta;
-    conflicts.value = found;
-  }
-
-  const keyOf = (conflict: EditConflict): string => conflict.keyPath.join(".");
-
-  /** Settle one conflicted field: keep the user's value or take the server's. */
-  function resolveConflict(conflict: EditConflict, choice: "queued" | "current"): void {
-    if (choice === "current" && draft.value) {
-      units.write(draft.value, keyOf(conflict), clone(conflict.current));
-    }
-    conflicts.value = conflicts.value.filter((c) => keyOf(c) !== keyOf(conflict));
-  }
+  const { adopt, load, cancelLoads } = useDocumentLoading(source, state);
+  const { mergeRemote, resolveConflict } = useDocumentMerge(units, state);
+  const { reset, setField, discard } = useDocumentEdits(units, state, cancelLoads);
+  const { save } = useDocumentSave({ source, state, adopt, mergeRemote });
 
   /** Throw the user's edits away and take what the server has now. */
   async function reloadDiscardingMine(): Promise<boolean> {
-    saveError.value = "";
-    fieldErrors.value = [];
+    state.saveError.value = "";
+    state.fieldErrors.value = [];
     return load();
   }
 
-  async function save(): Promise<boolean> {
-    if (!ready.value || saving.value) return false;
-    if (stale.value) {
-      saveError.value = t("editor.saveStale");
-      return false;
-    }
-    if (conflicts.value.length > 0) {
-      saveError.value = t("editor.saveResolveFirst");
-      return false;
-    }
-    if (!dirty.value) return false;
-
-    saving.value = true;
-    saveError.value = "";
-    fieldErrors.value = [];
-    warnings.value = [];
-    try {
-      const result = await source.save({
-        token: token.value,
-        draft: clone(draft.value as T),
-        changes: changes.value,
-      });
-      warnings.value = (result && result.warnings) || [];
-    } catch (err) {
-      if (isConflict(err)) {
-        try {
-          mergeRemote(await source.load());
-          saveError.value =
-            conflicts.value.length > 0
-              ? t("editor.saveConflictFields")
-              : t("editor.saveConflictMerged");
-        } catch (loadErr) {
-          saveError.value = t("editor.saveConflictReloadFailed", { message: errorMessage(loadErr) });
-        }
-      } else {
-        const list = validationErrors(err);
-        if (list.length > 0) {
-          fieldErrors.value = list;
-          saveError.value = t("editor.saveRejected");
-        } else {
-          saveError.value = errorMessage(err);
-        }
-      }
-      saving.value = false;
-      return false;
-    }
-
-    try {
-      adopt(await source.load());
-      savedFlag.value = true;
-    } catch (err) {
-      // The write landed; only the confirmation read failed.
-      baseline.value = clone(draft.value as T);
-      stale.value = true;
-      savedFlag.value = true;
-      loadError.value = errorMessage(err);
-    }
-    saving.value = false;
-    return true;
-  }
-
+  const { draft, baseline, token, meta, ready, loading, loadError, saving, saved } = state;
+  const { saveError, fieldErrors, warnings, stale, dirty, dirtyKeys, changes, isDirty, conflicts } = state;
   return {
     draft, baseline, token, meta,
     ready, loading, loadError, saving, saved, saveError, fieldErrors, warnings, stale,

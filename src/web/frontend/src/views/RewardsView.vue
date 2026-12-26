@@ -188,28 +188,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, provide, ref, watch } from "vue";
 import Button from "primevue/button";
 import Select from "primevue/select";
 import SelectButton from "primevue/selectbutton";
-import { useConfirm } from "primevue/useconfirm";
-import { useNotify } from "../composables/useNotify";
-import type { ServerImpact, ServerSelection, SharedChange } from "@mcbot/schema/dailyRewards.js";
-import { useDailyRewards } from "../composables/useDailyRewards";
-import { REWARDS_CONTEXT } from "../composables/rewardsContext";
-import { useCapabilities } from "../composables/useCapabilities";
-import { confirmLeave } from "../composables/useUnsavedGuard";
-import { discardPrompt } from "../composables/useDiscardPrompt";
-import { loadItemCatalog, type ItemCatalog } from "../utils/minecraftItems";
-import { itemName, stackText } from "../utils/rewardDisplay";
+import { useRewardsPage } from "../composables/useRewardsPage";
+import { SHARED } from "../composables/useRewardsScope";
+import type { RewardsTab } from "../composables/useRewardsTab";
 import ViewHeader from "../components/ui/ViewHeader.vue";
 import EmptyState from "../components/ui/EmptyState.vue";
 import EditorShell from "../components/ui/EditorShell.vue";
 import EditBar from "../components/ui/EditBar.vue";
 import InlineBanner from "../components/ui/InlineBanner.vue";
 import InlineError from "../components/ui/InlineError.vue";
-import ReviewChanges, { type ReviewItem } from "../components/ui/ReviewChanges.vue";
-import TabList, { type TabItem } from "../components/ui/TabList.vue";
+import ReviewChanges from "../components/ui/ReviewChanges.vue";
+import TabList from "../components/ui/TabList.vue";
 import ConflictPicker from "../components/schema/ConflictPicker.vue";
 import OutcomeStrip from "../components/rewards/OutcomeStrip.vue";
 import PoolTable from "../components/rewards/PoolTable.vue";
@@ -219,17 +211,10 @@ import BonusPanel from "../components/rewards/BonusPanel.vue";
 import TierChancesPanel from "../components/rewards/TierChancesPanel.vue";
 import SharedImpactDialog from "../components/rewards/SharedImpactDialog.vue";
 import UndoBar from "../components/rewards/UndoBar.vue";
-import type { EditorState } from "../components/ui/types";
-import { t, type MessageKey } from "../i18n";
+import { t } from "../i18n";
 
-/** The scope picker's value for the shared pool (a Select treats "" as nothing picked). */
-const SHARED = "\u0000shared";
 /** Up to this many scopes sit side by side; more become a dropdown. */
 const MAX_SEGMENTED = 4;
-const TAB_KEY = "mcbot.rewards.tab";
-
-type RewardsTab = "pool" | "streaks" | "bonus";
-const TABS: readonly RewardsTab[] = ["pool", "streaks", "bonus"];
 
 const props = withDefaults(
   defineProps<{
@@ -243,256 +228,14 @@ const emit = defineEmits<{
   "update-route": [patch: { params?: Record<string, string | undefined> }];
 }>();
 
-const rewards = useDailyRewards();
 const {
-  meta,
-  ready,
-  loading,
-  loadError,
-  saving,
-  saveError,
-  fieldErrors,
-  conflicts,
-  dirty,
-  dirtyKeys,
-  stale,
-  discard,
-  save,
-  resolveConflict,
-  reloadDiscardingMine,
-  scope,
-  isShared,
-  open,
-  overrides,
-  poolProblems,
-  summary,
-  entryChanges,
-  trackLength,
-  undoToken,
-  lastUndo,
-} = rewards;
-const { can, serversWith } = useCapabilities();
-const ask = discardPrompt(useConfirm());
-const confirm = useConfirm();
-const notify = useNotify();
-
-const catalog = ref<ItemCatalog | null>(null);
-const mode = ref<"percent" | "weight">("percent");
-const selectedDay = ref<string | null>(null);
-const reviewOpen = ref(false);
-const impactOpen = ref(false);
-const impact = ref<ServerImpact[]>([]);
-
-function storedTab(): RewardsTab {
-  try {
-    const value = localStorage.getItem(TAB_KEY);
-    return TABS.includes(value as RewardsTab) ? (value as RewardsTab) : "pool";
-  } catch {
-    return "pool";
-  }
-}
-const tab = ref<RewardsTab>(storedTab());
-watch(tab, (value) => {
-  try {
-    localStorage.setItem(TAB_KEY, value);
-  } catch {
-    // A remembered tab is a convenience; the editor works without it.
-  }
-});
-
-const tabs = computed<TabItem[]>(() => [
-  { id: "pool", label: t("rewards.tab.pool") },
-  { id: "streaks", label: t("rewards.tab.streaks") },
-  { id: "bonus", label: t("rewards.tab.bonus") },
-]);
-
-const canReadShared = computed(() => can("config:read"));
-const scopes = computed(() => {
-  const out: Array<{ label: string; value: string }> = [];
-  if (canReadShared.value) out.push({ label: t("rewards.scopeShared"), value: SHARED });
-  for (const id of serversWith("config:read", props.serverIds)) {
-    out.push({ label: t("rewards.scopeServer", { server: id }), value: id });
-  }
-  return out;
-});
-const editable = computed(() => (isShared.value ? can("config:write") : can("config:write", scope.value)));
-const editorState = computed<EditorState>(() => {
-  if (!editable.value) return "readonly";
-  if (saving.value) return "saving";
-  if (conflicts.value.length > 0) return "conflict";
-  if (dirty.value) return "dirty";
-  return "clean";
-});
-const problems = computed<string[]>(() => [
-  ...(meta.value?.problems ?? []),
-  ...(isShared.value ? [] : (meta.value?.sharedProblems ?? []).map((p) => t("rewards.sharedProblem", { problem: p }))),
-]);
-const saveFailure = computed<string[]>(() => {
-  if (conflicts.value.length > 0) return [];
-  return [...(saveError.value ? [saveError.value] : []), ...fieldErrors.value];
-});
-
-/** Edits as the admin counts them (an item, a day), never fewer than the fields touched. */
-const editCount = computed(() => {
-  const s = summary.value;
-  if (!s) return 0;
-  const edits =
-    s.items.added + s.items.removed + s.items.changed +
-    s.dayItems.added + s.dayItems.removed + s.dayItems.changed +
-    s.daysAdded + s.daysRemoved + (s.bonusChanged ? 1 : 0) + (s.tierChancesChanged ? 1 : 0);
-  return dirty.value ? Math.max(edits, dirtyKeys.value.length) : 0;
-});
-
-const summaryText = computed(() => {
-  const s = summary.value;
-  if (!s || !dirty.value) return t("rewards.saveHint");
-  const added = s.items.added + s.dayItems.added;
-  const removed = s.items.removed + s.dayItems.removed;
-  const changed = s.items.changed + s.dayItems.changed;
-  const parts: string[] = [];
-  if (added) parts.push(t("rewards.summary.added", { count: added }));
-  if (removed) parts.push(t("rewards.summary.removed", { count: removed }));
-  if (changed) parts.push(t("rewards.summary.changed", { count: changed }));
-  if (s.daysAdded) parts.push(t("rewards.summary.daysAdded", { count: s.daysAdded }));
-  if (s.daysRemoved) parts.push(t("rewards.summary.daysRemoved", { count: s.daysRemoved }));
-  if (s.bonusChanged) parts.push(t("rewards.summary.bonus"));
-  if (s.tierChancesChanged) parts.push(t("rewards.summary.tierChances"));
-  return parts.length > 0 ? parts.join(" · ") : t("rewards.summary.kept");
-});
-
-const UNDO_KEYS: Record<string, MessageKey> = {
-  remove: "rewards.undo.remove",
-  removeDay: "rewards.undo.removeDay",
-  keep: "rewards.undo.keep",
-  defaults: "rewards.undo.defaults",
-  rescale: "rewards.undo.rescale",
-  reset: "rewards.undo.reset",
-};
-const undoMessage = computed(() => t(UNDO_KEYS[lastUndo.value ?? ""] ?? "rewards.undo.remove"));
-
-function whereText(where: SharedChange["where"]): string {
-  return where === "default" ? t("rewards.impact.inPool") : t("rewards.impact.inDay", { day: where.slice("streakBonuses.".length) });
-}
-
-const reviewItems = computed<ReviewItem[]>(() =>
-  entryChanges.value.map((change) => {
-    const entry = (change.after ?? change.before)!;
-    const text = (e: SharedChange["before"]): string | undefined =>
-      e ? `${stackText(catalog.value, e)}${change.where === "default" ? `, ${t("rewards.weightIs", { weight: e.weight ?? 1 })}` : ""}` : undefined;
-    return {
-      key: `${itemName(catalog.value, entry.item)} (${whereText(change.where)})`,
-      before: text(change.before),
-      after: text(change.after),
-    };
-  }),
-);
-
-provide(REWARDS_CONTEXT, { rewards, catalog, editable, mode });
-
-watch(
-  () => props.server,
-  () => void syncScope(),
-);
-watch(
-  () => props.serverIds,
-  () => void syncScope(),
-);
-watch(scopes, () => void syncScope());
-watch(scope, () => {
-  selectedDay.value = null;
-});
-
-onMounted(async () => {
-  void syncScope();
-  try {
-    catalog.value = await loadItemCatalog();
-  } catch {
-    // The editor works without names; ids are shown instead.
-  }
-});
-
-/**
- * Open the scope the URL names, or the first one this user may see. An
- * unknown or forbidden server in the URL is replaced, never shown empty.
- */
-async function syncScope(): Promise<void> {
-  if (scopes.value.length === 0) return;
-  const wanted = props.server || SHARED;
-  const allowed = scopes.value.some((s) => s.value === wanted);
-  const first = scopes.value[0]!.value;
-  const target = allowed ? props.server : first === SHARED ? "" : first;
-  if (target !== props.server) {
-    // Server ids arrive with the status poll; wait for them before
-    // calling a server in the URL unknown.
-    if (props.server && props.serverIds.length === 0) return;
-    emit("update-route", { params: { server: target || undefined } });
-    return;
-  }
-  if (ready.value && scope.value === target) return;
-  if (loading.value && scope.value === target) return;
-  await open(target);
-}
-
-async function onScopePick(picked: string): Promise<void> {
-  const value = picked === SHARED ? "" : picked;
-  if (value === scope.value) return;
-  if (!(await confirmLeave(ask))) return;
-  discard();
-  emit("update-route", { params: { server: value || undefined } });
-}
-
-async function reload(): Promise<void> {
-  await open(scope.value);
-}
-
-function discardAll(): void {
-  discard();
-  selectedDay.value = null;
-}
-
-function askShipped(): void {
-  confirm.require({
-    header: t("rewards.defaults.title"),
-    message: t("rewards.defaults.message"),
-    icon: "pi pi-exclamation-triangle",
-    acceptLabel: t("rewards.defaults.accept"),
-    rejectLabel: t("rewards.defaults.cancel"),
-    accept: () => rewards.applyShippedDefaults(),
-  });
-}
-
-async function persist(): Promise<void> {
-  const ok = await save();
-  if (ok) notify.ok(t("rewards.savedToast"), t("rewards.savedToastDetail"));
-}
-
-/** Saving the shared pool first asks what it does to the servers that inherit it. */
-async function onSave(): Promise<void> {
-  if (isShared.value && editable.value) {
-    try {
-      const affected = await rewards.loadImpact();
-      if (affected.length > 0) {
-        impact.value = affected;
-        impactOpen.value = true;
-        return;
-      }
-    } catch {
-      // Without the check the save still works; the servers just are not asked about.
-    }
-  }
-  await persist();
-}
-
-async function onImpactConfirm(selections: Record<string, ServerSelection>): Promise<void> {
-  rewards.setSelections(selections);
-  await persist();
-  impactOpen.value = false;
-}
-
-async function onReviewSave(): Promise<void> {
-  reviewOpen.value = false;
-  await onSave();
-}
+  rewards, meta, ready, loading, loadError, saving, conflicts, dirty, stale,
+  resolveConflict, reloadDiscardingMine, scope, isShared, overrides, poolProblems, trackLength, undoToken,
+  scopes, editable, onScopePick, reload,
+  reviewOpen, impactOpen, impact, askShipped, onSave, onImpactConfirm, onReviewSave,
+  tab, tabs, editorState, problems, saveFailure, editCount, summaryText, undoMessage, reviewItems,
+  catalog, selectedDay, discardAll,
+} = useRewardsPage(props, (server) => emit("update-route", { params: { server } }));
 </script>
 
 <style scoped>

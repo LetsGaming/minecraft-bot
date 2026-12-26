@@ -47,6 +47,21 @@ const DEFAULT_TONE: Record<ConfirmLevel, ConfirmTone> = {
   irreversible: "danger",
 };
 
+/** What the dialog draws beyond PrimeVue's own header, message and buttons. */
+function extrasFor(options: ConfirmActionOptions, onAlternate: () => void) {
+  return {
+    level: options.level,
+    tone: options.tone ?? DEFAULT_TONE[options.level],
+    facts: options.facts ?? [],
+    typedLabel: options.typedLabel ?? "",
+    blockedReason: options.blockedReason ?? "",
+    alternateLabel: options.alternateLabel ?? "",
+    onAlternate: options.alternateLabel ? onAlternate : null,
+    media: options.media ?? null,
+    levelLabel: options.levelLabel ?? "",
+  };
+}
+
 /**
  * One confirm for every level, drawn by the shared TypedConfirmDialog host.
  * Each dialog states target, consequence and recovery. Without a `cancelLabel`
@@ -67,17 +82,7 @@ export function useConfirmAction() {
         resolve(result);
       };
       typedExpected.value = options.level === "irreversible" ? (options.expected ?? "") : "";
-      confirmExtras.value = {
-        level: options.level,
-        tone: options.tone ?? DEFAULT_TONE[options.level],
-        facts: options.facts ?? [],
-        typedLabel: options.typedLabel ?? "",
-        blockedReason: options.blockedReason ?? "",
-        alternateLabel: options.alternateLabel ?? "",
-        onAlternate: options.alternateLabel ? () => settle("alternate") : null,
-        media: options.media ?? null,
-        levelLabel: options.levelLabel ?? "",
-      };
+      confirmExtras.value = extrasFor(options, () => settle("alternate"));
       typedNonce.value += 1;
       confirm.require({
         group: TYPED_CONFIRM_GROUP,

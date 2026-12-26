@@ -12,12 +12,13 @@
  * tempBanScheduler). Without a duration the ban is permanent until someone
  * runs /pardon.
  */
-import { SlashCommandBuilder } from "discord.js";
+import { SlashCommandBuilder, type ChatInputCommandInteraction } from "discord.js";
 import { withErrorHandling, requireServerAdmin } from "../middleware.js";
 import { resolveServer } from "../../utils/guild/guildRouter.js";
 import { createSuccessEmbed } from "../../utils/embeds/embedUtils.js";
 import { auditAdminAction } from "../shared/audit.js";
 import { playerConsoleCommand, requireMcName } from "../shared/mcName.js";
+import { playerOption, serverOption } from "../shared/options.js";
 import {
   sanitizeReason,
   MAX_REASON_LENGTH,
@@ -41,16 +42,58 @@ import {
   withUnverifiedNote,
 } from "@mcbot/core/utils/server/commandOutcome.js";
 
+/** Null without a duration, i.e. a permanent ban. */
+function readDuration(raw: string | null): number | null {
+  if (raw === null) return null;
+  const durationMs = parseDuration(raw);
+  if (durationMs === null) {
+    throw new Error(t("moderation.invalidDuration", { input: raw }));
+  }
+  return durationMs;
+}
+
+function withPeriod(reason: string, period: string | null): string {
+  if (!period) return reason;
+  return reason ? `${reason} (${period})` : `Temporarily banned (${period})`;
+}
+
+async function scheduleRelease(
+  interaction: ChatInputCommandInteraction,
+  entry: Pick<TempBan, "player" | "serverId" | "expiresAt" | "reason">,
+): Promise<void> {
+  const ban: TempBan = {
+    player: entry.player,
+    serverId: entry.serverId,
+    expiresAt: entry.expiresAt,
+    bannedAt: Date.now(),
+    by: interaction.user.tag,
+    reason: entry.reason,
+  };
+  await putTempBan(ban);
+  armTempBan(interaction.client, ban);
+}
+
+function bannedMessage(
+  player: string,
+  server: string,
+  expiresAt: number | null,
+  period: string | null,
+): string {
+  if (expiresAt === null || period === null) {
+    return t("moderation.banned", { player, server });
+  }
+  return t("moderation.bannedTemp", {
+    player,
+    server,
+    duration: period,
+    until: `<t:${Math.floor(expiresAt / 1000)}:f>`,
+  });
+}
+
 export const data = new SlashCommandBuilder()
   .setName("ban")
   .setDescription("Ban a player from the server | Admin only")
-  .addStringOption((o) =>
-    o
-      .setName("player")
-      .setDescription("Minecraft username")
-      .setRequired(true)
-      .setAutocomplete(true),
-  )
+  .addStringOption(playerOption("Minecraft username"))
   .addStringOption((o) =>
     o
       .setName("duration")
@@ -64,32 +107,22 @@ export const data = new SlashCommandBuilder()
       .setDescription("Stored in the ban list and the audit log")
       .setMaxLength(MAX_REASON_LENGTH),
   )
-  .addStringOption((o) =>
-    o.setName("server").setDescription("Server instance").setAutocomplete(true),
-  );
+  .addStringOption(serverOption);
 
 export const execute = withErrorHandling(
   requireServerAdmin(async (interaction) => {
     const player = requireMcName(interaction, "player");
     const reason = sanitizeReason(interaction.options.getString("reason"));
 
-    const rawDuration = interaction.options.getString("duration");
-    const durationMs = rawDuration === null ? null : parseDuration(rawDuration);
-    if (rawDuration !== null && durationMs === null) {
-      throw new Error(t("moderation.invalidDuration", { input: rawDuration }));
-    }
+    const durationMs = readDuration(interaction.options.getString("duration"));
 
     const server = resolveServer(interaction);
 
-    // The console reason doubles as the message the player sees on their
-    // next join attempt, so tell them it ends.
     const expiresAt = durationMs === null ? null : Date.now() + durationMs;
     const period = durationMs === null ? null : formatDuration(durationMs);
-    const consoleReason = period
-      ? reason
-        ? `${reason} (${period})`
-        : `Temporarily banned (${period})`
-      : reason;
+    // The console reason doubles as the message the player sees on their
+    // next join attempt, so tell them it ends.
+    const consoleReason = withPeriod(reason, period);
 
     const verdict = requireAccepted(
       await server.send(
@@ -104,16 +137,7 @@ export const execute = withErrorHandling(
     );
 
     if (expiresAt !== null) {
-      const ban: TempBan = {
-        player,
-        serverId: server.id,
-        expiresAt,
-        bannedAt: Date.now(),
-        by: interaction.user.tag,
-        reason,
-      };
-      await putTempBan(ban);
-      armTempBan(interaction.client, ban);
+      await scheduleRelease(interaction, { player, serverId: server.id, expiresAt, reason });
     } else {
       cancelTempBanTimer(server.id, player);
       await removeTempBan(server.id, player);
@@ -125,15 +149,7 @@ export const execute = withErrorHandling(
       detail: [player, period, reason].filter(Boolean).join(" | "),
     });
 
-    const message =
-      expiresAt === null || period === null
-        ? t("moderation.banned", { player, server: server.id })
-        : t("moderation.bannedTemp", {
-            player,
-            server: server.id,
-            duration: period,
-            until: `<t:${Math.floor(expiresAt / 1000)}:f>`,
-          });
+    const message = bannedMessage(player, server.id, expiresAt, period);
 
     await interaction.editReply({
       embeds: [

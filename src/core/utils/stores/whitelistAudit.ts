@@ -48,18 +48,26 @@ function toAuditRow(r: Record<string, unknown>): AuditRow {
   };
 }
 
+const ENTRY_FIELDS = [
+  ["username", "username"],
+  ["uuid", "uuid"],
+  ["added_by", "addedBy"],
+  ["added_by_id", "addedById"],
+  ["added_at", "addedAt"],
+  ["server", "server"],
+  ["removed_by", "removedBy"],
+  ["removed_by_id", "removedById"],
+  ["removed_at", "removedAt"],
+  ["removed_from_server", "removedFromServer"],
+] as const;
+
+/** A row as an entry; NULL columns are left out rather than set to null. */
 function rowToEntry(r: AuditRow): WhitelistAuditEntry {
   const e: WhitelistAuditEntry = {};
-  if (r.username !== null) e.username = r.username;
-  if (r.uuid !== null) e.uuid = r.uuid;
-  if (r.added_by !== null) e.addedBy = r.added_by;
-  if (r.added_by_id !== null) e.addedById = r.added_by_id;
-  if (r.added_at !== null) e.addedAt = r.added_at;
-  if (r.server !== null) e.server = r.server;
-  if (r.removed_by !== null) e.removedBy = r.removed_by;
-  if (r.removed_by_id !== null) e.removedById = r.removed_by_id;
-  if (r.removed_at !== null) e.removedAt = r.removed_at;
-  if (r.removed_from_server !== null) e.removedFromServer = r.removed_from_server;
+  for (const [column, field] of ENTRY_FIELDS) {
+    const value = r[column];
+    if (value !== null) e[field] = value;
+  }
   return e;
 }
 

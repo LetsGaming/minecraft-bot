@@ -13,7 +13,13 @@ a framework would be more surface than solution.
 | `errors.ts` | Typed HTTP failures and the single error handler |
 | `rateLimit.ts`, `static.ts`, `requiredEnv.ts`, `csrf.ts`, `trustProxy.ts` | The rest of the app plumbing `server.ts` wires: rate limiting, static files, required env, the cross-site write guard, the trusted-proxy setting |
 | `iconProxy.ts` | Proxying icon images to the browser |
-| `auth/auth.ts` | Sessions, OAuth, roles, `secretEquals` |
+| `auth/auth.ts` | The public entry to auth: re-exports the files below, import from here |
+| `auth/signing.ts`, `auth/cookies.ts` | HMAC-signed tokens, `secretEquals`, cookie parsing |
+| `auth/session.ts` | The session cookie: read, write, clear, `requireSession` |
+| `auth/oauth.ts` | The Discord OAuth login: state, code exchange, the user's guilds |
+| `auth/roles.ts` | `isSysadmin`, `canManageGuild`, guild scope freshness |
+| `auth/devBypass.ts` | The `MCBOT_DEV_NO_AUTH` session for isolated dev sessions |
+| `auth/routeRules.ts` | The capability rule a route declares, and its validation |
 | `auth/capabilities.ts` | The host-scope gate, the boot assertion, capability resolution |
 | `auth/discordRest.ts` | The Discord REST client |
 | `console/consoleHub.ts` | One wrapper log stream per server, fanned out to viewers |
@@ -21,11 +27,44 @@ a framework would be more surface than solution.
 | `config/configSchema.ts` | The generated schema the config editor renders |
 | `status/status.ts` | Collecting server status (the same core layer the bot uses) |
 | `status/metrics.ts` | `/healthz` and Prometheus `/metrics` |
-| `routes/` | One file per area, plus `schemas.ts` for the TypeBox request shapes |
+| `routeModules.ts` | Finding the route modules under `routes/` |
+| `routes/` | One route module per area, plus helpers (`schemas.ts` for the TypeBox request shapes, `support.ts`, ...) |
 
 The root holds the Fastify app itself — the entry, the builder, and the pieces
 the builder registers. Everything with a subject of its own goes in a group
 named for it.
+
+## Adding an area of the API
+
+Create one file in `routes/`. Nothing else needs an edit: `routeModules.ts` loads every file
+in that directory that exports `routes`, and `server.ts` registers it in the scope it names.
+
+```ts
+// src/web/backend/routes/weather.ts
+import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
+import { IdParams } from "./schemas.js";
+import { requireServer } from "./support.js";
+
+export function registerWeatherRoutes(app: FastifyInstance): void {
+  app.get(
+    "/api/servers/:id/weather",
+    { schema: { params: IdParams }, config: { capability: "server:read", scope: "server", param: "id" } },
+    async (req) => ({ weather: await requireServer(req.params.id).getWeather() }),
+  );
+}
+
+export const routes: RouteModule = { scope: "host", register: registerWeatherRoutes };
+```
+
+- `scope: "host"` puts the routes behind the capability gate. Each route must declare its
+  capability (see [Capabilities](#capabilities) below), or the server refuses to start.
+- `scope: "guild"` puts them behind the session check. Each route then checks
+  `canManageGuild` for the guild it touches.
+- A file without a `routes` export is a helper and is never registered.
+
+Login (`routes/auth.ts`) and the probes (`status/metrics.ts`) sit outside both scopes, so
+`server.ts` registers them by name.
 
 ## The layering
 

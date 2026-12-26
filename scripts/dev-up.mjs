@@ -161,7 +161,8 @@ async function main() {
   if (wantsBot) buildTargets.push("src/bot");
   if (wantsWeb) buildTargets.push("src/web");
 
-  log(`building (${buildTargets.join(", ")}) — one-shot, no watch...`);
+  execFileSync(process.execPath, [path.join(repoRoot, "scripts", "clean-stale-dist.mjs")], { cwd: repoRoot, stdio: "inherit" });
+  log(`building (${buildTargets.join(", ")}): one-shot, no watch...`);
   execFileSync("npm", ["exec", "--", "tsc", "-b", ...buildTargets], {
     cwd: repoRoot,
     stdio: "inherit",

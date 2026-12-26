@@ -153,25 +153,8 @@ export class SseLineStream {
     this._abort = controller;
     const handshake = setTimeout(() => controller.abort(), CONNECT_TIMEOUT_MS);
 
-    let res: Response;
-    try {
-      res = await fetch(this._opts.url, {
-        headers: this._opts.headers ?? {},
-        signal: controller.signal,
-      });
-    } catch (err) {
-      controller.abort();
-      this._scheduleReconnect(`connect failed: ${errMsg(err)}`);
-      return;
-    } finally {
-      clearTimeout(handshake);
-    }
-
-    if (!res.ok || !res.body) {
-      controller.abort();
-      this._scheduleReconnect(`bad response: ${res.status}`);
-      return;
-    }
+    const body = await this._open(controller, handshake);
+    if (!body) return;
 
     // stop() may have been called while the handshake was in flight. It aborts
     // the controller, which usually rejects the fetch above, but not if the
@@ -183,13 +166,52 @@ export class SseLineStream {
       return;
     }
 
+    this._announceConnected();
+
+    const endedBy = await this._pump(body.getReader(), controller);
+    if (endedBy !== null) this._scheduleReconnect(endedBy);
+  }
+
+  /** The response body, or null after a failed handshake scheduled a retry. */
+  private async _open(
+    controller: AbortController,
+    handshake: ReturnType<typeof setTimeout>,
+  ): Promise<NonNullable<Response["body"]> | null> {
+    let res: Response;
+    try {
+      res = await fetch(this._opts.url, {
+        headers: this._opts.headers ?? {},
+        signal: controller.signal,
+      });
+    } catch (err) {
+      controller.abort();
+      this._scheduleReconnect(`connect failed: ${errMsg(err)}`);
+      return null;
+    } finally {
+      clearTimeout(handshake);
+    }
+
+    if (!res.ok || !res.body) {
+      controller.abort();
+      this._scheduleReconnect(`bad response: ${res.status}`);
+      return null;
+    }
+    return res.body;
+  }
+
+  private _announceConnected(): void {
     this._reconnectDelay = RECONNECT_BASE_MS; // reset on a successful connect
     this._state = "connected";
     this._decoder.reset();
     log.info(this._opts.scope, `SSE stream connected: ${this._opts.url}`);
     this._opts.onConnect?.();
+  }
 
-    const reader = res.body.getReader();
+  /** Read until the connection ends; the reason, or null when stopped. */
+  private async _pump(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    controller: AbortController,
+  ): Promise<string | null> {
     const decoder = new TextDecoder();
     let endedBy: string | null = null;
 
@@ -200,20 +222,7 @@ export class SseLineStream {
           endedBy = "stream ended";
           break;
         }
-        for (const payload of this._decoder.push(
-          decoder.decode(value, { stream: true }),
-        )) {
-          try {
-            this._opts.onData(payload);
-          } catch (err) {
-            // A throwing consumer must not take the connection down, or the
-            // reconnect would open a second stream next to this one.
-            log.error(this._opts.scope, `SSE data handler threw: ${errMsg(err)}`);
-          }
-        }
-        if (this._decoder.takeOverflows() > 0) {
-          log.warn(this._opts.scope, "SSE frame exceeded the size cap and was discarded");
-        }
+        this._deliver(decoder.decode(value, { stream: true }));
       }
     } catch (err) {
       endedBy = `stream error: ${errMsg(err)}`;
@@ -223,7 +232,22 @@ export class SseLineStream {
       controller.abort();
     }
 
-    if (endedBy !== null) this._scheduleReconnect(endedBy);
+    return endedBy;
+  }
+
+  private _deliver(chunk: string): void {
+    for (const payload of this._decoder.push(chunk)) {
+      try {
+        this._opts.onData(payload);
+      } catch (err) {
+        // A throwing consumer must not take the connection down, or the
+        // reconnect would open a second stream next to this one.
+        log.error(this._opts.scope, `SSE data handler threw: ${errMsg(err)}`);
+      }
+    }
+    if (this._decoder.takeOverflows() > 0) {
+      log.warn(this._opts.scope, "SSE frame exceeded the size cap and was discarded");
+    }
   }
 
   private _scheduleReconnect(reason: string): void {

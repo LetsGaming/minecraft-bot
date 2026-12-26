@@ -20,6 +20,23 @@ import { t } from "@mcbot/core/utils/i18n.js";
 
 const SHOWN_SESSIONS = 10;
 
+function statusLine(entry: NonNullable<ReturnType<typeof getPlayerSummary>>): string {
+  if (entry.online) return t("sessions.onlineNow");
+  return entry.lastSeen
+    ? t("sessions.lastSeen", {
+        when: formatLastSeen(entry.lastSeen),
+      })
+    : t("sessions.lastSeenUnknown");
+}
+
+function sessionLine(s: ReturnType<typeof listSessions>[number]): string {
+  const start = `<t:${Math.floor(s.joinedAt / 1000)}:f>`;
+  if (s.leftAt === null) {
+    return `${start} · ${t("sessions.stillOnline")}`;
+  }
+  return `${start} · ${formatSpan(s.leftAt - s.joinedAt)}`;
+}
+
 export const data = new SlashCommandBuilder()
   .setName("sessions")
   .setDescription("Show a player's recent sessions and last-seen")
@@ -46,18 +63,9 @@ export const execute = withErrorHandling(async (interaction) => {
     );
   }
 
-  const online = entry.online;
-  const statusLine = online
-    ? t("sessions.onlineNow")
-    : entry.lastSeen
-      ? t("sessions.lastSeen", {
-          when: formatLastSeen(entry.lastSeen),
-        })
-      : t("sessions.lastSeenUnknown");
-
   const embed = createEmbed({
     title: t("sessions.title", { player: entry.name, server: server.id }),
-    description: statusLine,
+    description: statusLine(entry),
   });
 
   embed.addFields({
@@ -70,13 +78,7 @@ export const execute = withErrorHandling(async (interaction) => {
   });
 
   const recent = listSessions(server.id, playerName, { limit: SHOWN_SESSIONS });
-  const lines = recent.map((s) => {
-    const start = `<t:${Math.floor(s.joinedAt / 1000)}:f>`;
-    if (s.leftAt === null) {
-      return `${start} · ${t("sessions.stillOnline")}`;
-    }
-    return `${start} · ${formatSpan(s.leftAt - s.joinedAt)}`;
-  });
+  const lines = recent.map(sessionLine);
   embed.addFields({
     name: t("sessions.recent", { count: recent.length }),
     value: lines.join("\n"),

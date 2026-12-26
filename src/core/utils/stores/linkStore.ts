@@ -154,6 +154,49 @@ export type ConfirmLinkResult =
   | { status: "expired"; discordId: string }
   | { status: "name-taken"; discordId: string };
 
+function readLinkCode(db: ReturnType<typeof getDb>, code: string) {
+  return mapRow(
+    db.prepare(
+      "SELECT discord_id, expires, confirmed FROM link_codes WHERE code = ?",
+    ),
+    (r) => ({
+      discord_id: col.text(r, "discord_id"),
+      expires: col.int(r, "expires"),
+      confirmed: col.int(r, "confirmed"),
+    }),
+    code,
+  );
+}
+
+/** Why this account may not be linked to this name, or null when it may. */
+function linkConflict(
+  db: ReturnType<typeof getDb>,
+  discordId: string,
+  username: string,
+): ConfirmLinkResult | null {
+  const owner = mapRow(
+    db.prepare(
+      `SELECT discord_id FROM linked_accounts
+         WHERE mc_name = ? COLLATE NOCASE AND discord_id != ?`,
+    ),
+    (r) => col.text(r, "discord_id"),
+    username,
+    discordId,
+  );
+  if (owner) return { status: "name-taken", discordId };
+
+  const current = mapRow(
+    db.prepare("SELECT mc_name FROM linked_accounts WHERE discord_id = ?"),
+    (r) => col.text(r, "mc_name"),
+    discordId,
+  );
+  // Never rebind an existing link: /unlink first.
+  if (current !== null && current.toLowerCase() !== username.toLowerCase()) {
+    return { status: "already-used" };
+  }
+  return null;
+}
+
 /**
  * In-game `!link CODE`: validate the code, enforce the one-Minecraft-
  * account-one-Discord-account rule (case-insensitive, daily-reward
@@ -167,17 +210,7 @@ export async function confirmLinkCode(
 ): Promise<ConfirmLinkResult> {
   return withTransaction(() => {
     const db = getDb();
-    const entry = mapRow(
-      db.prepare(
-        "SELECT discord_id, expires, confirmed FROM link_codes WHERE code = ?",
-      ),
-      (r) => ({
-        discord_id: col.text(r, "discord_id"),
-        expires: col.int(r, "expires"),
-        confirmed: col.int(r, "confirmed"),
-      }),
-      code,
-    );
+    const entry = readLinkCode(db, code);
 
     if (!entry) return { status: "unknown-code" } as const;
 
@@ -188,28 +221,8 @@ export async function confirmLinkCode(
       return { status: "expired", discordId: entry.discord_id } as const;
     }
 
-    const owner = mapRow(
-      db.prepare(
-        `SELECT discord_id FROM linked_accounts
-         WHERE mc_name = ? COLLATE NOCASE AND discord_id != ?`,
-      ),
-      (r) => col.text(r, "discord_id"),
-      username,
-      entry.discord_id,
-    );
-    if (owner) {
-      return { status: "name-taken", discordId: entry.discord_id } as const;
-    }
-
-    const current = mapRow(
-      db.prepare("SELECT mc_name FROM linked_accounts WHERE discord_id = ?"),
-      (r) => col.text(r, "mc_name"),
-      entry.discord_id,
-    );
-    if (current !== null && current.toLowerCase() !== username.toLowerCase()) {
-      // Never rebind an existing link: /unlink first.
-      return { status: "already-used" } as const;
-    }
+    const conflict = linkConflict(db, entry.discord_id, username);
+    if (conflict) return conflict;
     db.prepare(
       "INSERT OR REPLACE INTO linked_accounts (discord_id, mc_name) VALUES (?, ?)",
     ).run(entry.discord_id, username);

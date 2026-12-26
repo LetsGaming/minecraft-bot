@@ -12,6 +12,7 @@
 
 import { REGION_CHUNKS, REGION_MASK } from "@mcbot/schema";
 import { parseRegionKey, regionKey, regionOf, slotOf, type Rect, type RegionRef } from "./pruneRegion";
+import { intersecting, mergeRects, popcount, rectsOfRegion, regionsInRect, rowMask, type Bits } from "./pruneRects";
 
 export type { RegionRef, Rect } from "./pruneRegion";
 
@@ -22,20 +23,6 @@ export interface SelectionOp extends Rect {
 
 /** What the setup suite accepts in one request. */
 export const MAX_SELECTION_OPS = 2500;
-
-type Bits = Uint32Array; // one 32 bit mask per row of a region (bit x = chunk x)
-
-/** Mask with bits xa..xb (inclusive, 0..31) set. */
-function rowMask(xa: number, xb: number): number {
-  const width = xb - xa + 1;
-  return width >= REGION_CHUNKS ? 0xffffffff : ((0xffffffff >>> (REGION_CHUNKS - width)) << xa) >>> 0;
-}
-
-function popcount(v: number): number {
-  let n = v - ((v >>> 1) & 0x55555555);
-  n = (n & 0x33333333) + ((n >>> 2) & 0x33333333);
-  return (((n + (n >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
-}
 
 export class SelectionModel {
   private commands: SelectionOp[][] = [];
@@ -250,33 +237,6 @@ export class SelectionModel {
   }
 }
 
-function* regionsInRect(
-  rx0: number,
-  rx1: number,
-  rz0: number,
-  rz1: number,
-  mapRegions: ReadonlyMap<string, RegionRef>,
-): Generator<RegionRef> {
-  for (let rz = rz0; rz <= rz1; rz++) {
-    for (let rx = rx0; rx <= rx1; rx++) {
-      const hit = mapRegions.get(regionKey(rx, rz));
-      if (hit) yield hit;
-    }
-  }
-}
-
-function* intersecting(
-  mapRegions: ReadonlyMap<string, RegionRef>,
-  rx0: number,
-  rx1: number,
-  rz0: number,
-  rz1: number,
-): Generator<RegionRef> {
-  for (const r of mapRegions.values()) {
-    if (r.rx >= rx0 && r.rx <= rx1 && r.rz >= rz0 && r.rz <= rz1) yield r;
-  }
-}
-
 function normalise(op: SelectionOp): SelectionOp {
   return {
     dimension: op.dimension,
@@ -286,63 +246,4 @@ function normalise(op: SelectionOp): SelectionOp {
     x2: Math.max(op.x1, op.x2),
     z2: Math.max(op.z1, op.z2),
   };
-}
-
-/** Rectangles covering one region's bits: equal adjacent rows stack, each row's runs split. */
-function rectsOfRegion(rx: number, rz: number, bits: Bits): Rect[] {
-  const out: Rect[] = [];
-  const baseX = rx * REGION_CHUNKS;
-  const baseZ = rz * REGION_CHUNKS;
-  let z = 0;
-  while (z < REGION_CHUNKS) {
-    const row = bits[z]!;
-    if (row === 0) {
-      z++;
-      continue;
-    }
-    let end = z;
-    while (end + 1 < REGION_CHUNKS && bits[end + 1] === row) end++;
-    let x = 0;
-    while (x < REGION_CHUNKS) {
-      if (((row >>> x) & 1) === 0) {
-        x++;
-        continue;
-      }
-      let xe = x;
-      while (xe + 1 < REGION_CHUNKS && ((row >>> (xe + 1)) & 1) === 1) xe++;
-      out.push({ x1: baseX + x, z1: baseZ + z, x2: baseX + xe, z2: baseZ + end });
-      x = xe + 1;
-    }
-    z = end + 1;
-  }
-  return out;
-}
-
-/** Join rectangles that touch along a whole edge, until nothing more joins. */
-function mergeRects(rects: Rect[]): Rect[] {
-  let current = rects;
-  for (let pass = 0; pass < 8; pass++) {
-    let changed = false;
-    for (const horizontal of [true, false]) {
-      const sorted = [...current].sort((a, b) =>
-        horizontal ? a.z1 - b.z1 || a.z2 - b.z2 || a.x1 - b.x1 : a.x1 - b.x1 || a.x2 - b.x2 || a.z1 - b.z1,
-      );
-      const next: Rect[] = [];
-      for (const r of sorted) {
-        const prev = next[next.length - 1];
-        if (prev && horizontal && prev.z1 === r.z1 && prev.z2 === r.z2 && prev.x2 + 1 === r.x1) {
-          prev.x2 = r.x2;
-          changed = true;
-        } else if (prev && !horizontal && prev.x1 === r.x1 && prev.x2 === r.x2 && prev.z2 + 1 === r.z1) {
-          prev.z2 = r.z2;
-          changed = true;
-        } else {
-          next.push({ ...r });
-        }
-      }
-      current = next;
-    }
-    if (!changed) break;
-  }
-  return current;
 }

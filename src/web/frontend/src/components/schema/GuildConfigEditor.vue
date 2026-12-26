@@ -85,7 +85,7 @@
       </template>
 
       <template #nav>
-        <ul class="gce-tabs">
+        <ul class="group-nav">
           <li v-for="group in groups" :key="group.id">
             <button
               type="button"
@@ -102,7 +102,7 @@
       <div v-if="model && hasFields" class="gce-panel">
         <div class="gce-groupselect">
           <label for="gce-groupselect" class="gce-caps">{{ t("config.jumpToGroup") }}</label>
-          <select id="gce-groupselect" v-model="currentGroup" class="gce-select">
+          <select id="gce-groupselect" v-model="currentGroup" class="group-select">
             <option v-for="group in groups" :key="group.id" :value="group.id">{{ t(group.titleKey) }}</option>
           </select>
         </div>
@@ -282,6 +282,8 @@ export default defineComponent({
 });
 </script>
 
+<style scoped src="../../styles/groupNav.css"></style>
+
 <style scoped>
 .gce-page { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .gce-back {
@@ -309,25 +311,6 @@ export default defineComponent({
 .gce-list { margin: 0; padding-left: 18px; }
 .gce-list li { overflow-wrap: anywhere; }
 
-.gce-tabs { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.gce-tabs button {
-  width: 100%;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--control-h);
-  padding: 0 var(--space-3);
-  background: none;
-  border: 0;
-  border-radius: var(--radius-control);
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.gce-tabs button:hover { background: var(--surface-raised); }
-.gce-tabs button[aria-current="true"] { background: var(--accent-tint); color: var(--accent); font-weight: 600; }
 .gt-title { min-width: 0; overflow-wrap: anywhere; }
 .gt-n { flex: none; font-size: var(--text-xs); color: var(--text-dim); }
 .gt-err { color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--danger); }
@@ -337,16 +320,6 @@ export default defineComponent({
 .gce-showall label { cursor: pointer; }
 .gce-groupselect { display: none; }
 .gce-caps { display: block; margin-bottom: var(--space-1); font-size: var(--text-xs); color: var(--text-dim); text-transform: uppercase; letter-spacing: var(--tracking-caps); }
-.gce-select {
-  width: 100%;
-  min-height: var(--control-h);
-  padding: 0 var(--space-3);
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-control);
-  font: inherit;
-}
 @media (max-width: 1099px) {
   .gce-groupselect { display: block; }
   .gce-page :deep(.es-nav) { display: none; }
@@ -361,6 +334,6 @@ export default defineComponent({
 .gg-head { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
 .gg-head h2 { margin: 0; font-size: var(--text-xl); font-weight: 600; }
 @media (pointer: coarse), (max-width: 760px) {
-  .gce-tabs button { min-height: var(--touch-min); }
+  .group-nav button { min-height: var(--touch-min); }
 }
 </style>

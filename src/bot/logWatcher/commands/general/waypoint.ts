@@ -41,6 +41,45 @@ async function msg(
   await whisper(server, username, text);
 }
 
+/** Where the player stands; null after telling them why it cannot be read. */
+async function playerPosition(username: string, server: ServerInstance) {
+  const position = await server.getPlayerCoords(username);
+  if (!position.ok) {
+    await msg(server, username, queryFailureText(position.reason, "waypoint.noPosition"));
+    return null;
+  }
+  const coords = position.value;
+  const dimensionResult = await server.getPlayerDimension(username);
+  if (!dimensionResult.ok) {
+    await msg(
+      server,
+      username,
+      queryFailureText(dimensionResult.reason, "query.noDimension"),
+    );
+    return null;
+  }
+  const dimension = dimensionResult.value;
+  return { coords, dimension };
+}
+
+/** Store the waypoint unless another author holds the name or the server is full. */
+function saveWaypoint(serverId: string, wp: Waypoint, cap: number) {
+  const key = wp.name.toLowerCase();
+  // Checked and written in one transaction.
+  return updateWaypointStore((store) => {
+    const waypoints = getServerWaypoints(store, serverId);
+    const existing = waypoints[key];
+    if (existing && existing.author.toLowerCase() !== wp.author.toLowerCase()) {
+      return { kind: "taken", existing } as const;
+    }
+    if (!existing && Object.keys(waypoints).length >= cap) {
+      return { kind: "full" } as const;
+    }
+    waypoints[key] = wp;
+    return { kind: "saved" } as const;
+  });
+}
+
 async function setWaypoint(
   username: string,
   name: string,
@@ -56,48 +95,21 @@ async function setWaypoint(
     return;
   }
 
-  const position = await server.getPlayerCoords(username);
-  if (!position.ok) {
-    await msg(server, username, queryFailureText(position.reason, "waypoint.noPosition"));
-    return;
-  }
-  const coords = position.value;
-  const dimensionResult = await server.getPlayerDimension(username);
-  if (!dimensionResult.ok) {
-    await msg(
-      server,
-      username,
-      queryFailureText(dimensionResult.reason, "query.noDimension"),
-    );
-    return;
-  }
-  const dimension = dimensionResult.value;
+  const at = await playerPosition(username, server);
+  if (!at) return;
 
-  const key = name.toLowerCase();
   const cap = waypointCap();
   const wp: Waypoint = {
     name,
-    dimension,
-    x: Math.floor(coords.x),
-    y: Math.floor(coords.y),
-    z: Math.floor(coords.z),
+    dimension: at.dimension,
+    x: Math.floor(at.coords.x),
+    y: Math.floor(at.coords.y),
+    z: Math.floor(at.coords.z),
     author: username,
     createdAt: Date.now(),
     ...(category ? { category: category.toLowerCase() } : {}),
   };
-  // Checked and written in one transaction.
-  const result = await updateWaypointStore((store) => {
-    const waypoints = getServerWaypoints(store, server.id);
-    const existing = waypoints[key];
-    if (existing && existing.author.toLowerCase() !== username.toLowerCase()) {
-      return { kind: "taken", existing } as const;
-    }
-    if (!existing && Object.keys(waypoints).length >= cap) {
-      return { kind: "full" } as const;
-    }
-    waypoints[key] = wp;
-    return { kind: "saved" } as const;
-  });
+  const result = await saveWaypoint(server.id, wp, cap);
 
   if (result.kind === "taken") {
     await msg(
@@ -185,6 +197,10 @@ async function lookupWaypoint(
   });
 }
 
+function queryWords(query: string | undefined): string[] {
+  return (query ?? "").trim().split(/\s+/).filter(Boolean);
+}
+
 const cmd = defineCommand({
   name: "waypoint",
   aliases: ["wp"],
@@ -192,7 +208,7 @@ const cmd = defineCommand({
   args: ["query..."],
   cooldown: 3,
   handler: async (username, { query }, _client, server) => {
-    const parts = (query ?? "").trim().split(/\s+/).filter(Boolean);
+    const parts = queryWords(query);
     const [first, second] = parts;
 
     if (

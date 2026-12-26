@@ -38,26 +38,30 @@ export function serverAlerts(s: ServerStatus): Alert[] {
     });
   }
 
-  // Three different incidents, three different alerts. Collapsed into one
-  // "is offline" line, a wrapper restart and a lag spike both read as an
-  // outage, and the actual outage looked no worse than either.
+  const down = outageAlert(s);
+  if (down) return [...out, down];
+  return [...out, ...healthAlerts(s)];
+}
+
+// Three different incidents, three different alerts. Collapsed into one
+// "is offline" line, a wrapper restart and a lag spike both read as an
+// outage, and the actual outage looked no worse than either.
+function outageAlert(s: ServerStatus): Alert | null {
   if (s.state === ServerState.Offline) {
-    out.push({ kind: "offline", level: "danger", text: t("servers.alert.offline", { server: s.id }) });
-    return out;
+    return { kind: "offline", level: "danger", text: t("servers.alert.offline", { server: s.id }) };
   }
   if (s.state === ServerState.Unknown) {
-    out.push({ kind: "unknown", level: "warn", text: t("servers.alert.unknown", { server: s.id }) });
-    return out;
+    return { kind: "unknown", level: "warn", text: t("servers.alert.unknown", { server: s.id }) };
   }
   if (s.state === ServerState.Unresponsive) {
-    out.push({
-      kind: "unresponsive",
-      level: "warn",
-      text: t("servers.alert.unresponsive", { server: s.id }),
-    });
-    return out;
+    return { kind: "unresponsive", level: "warn", text: t("servers.alert.unresponsive", { server: s.id }) };
   }
+  return null;
+}
 
+/** What is wrong with a server that is up: its tick rate and its disks. */
+function healthAlerts(s: ServerStatus): Alert[] {
+  const out: Alert[] = [];
   if (s.tps !== null && s.tps < DEFAULT_TPS_ALERT_THRESHOLD) {
     out.push({
       kind: "lowTps",

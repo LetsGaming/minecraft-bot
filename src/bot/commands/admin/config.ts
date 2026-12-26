@@ -1,4 +1,9 @@
-import { SlashCommandBuilder, codeBlock } from "discord.js";
+import {
+  SlashCommandBuilder,
+  codeBlock,
+  type ChatInputCommandInteraction,
+  type EmbedBuilder,
+} from "discord.js";
 import { loadConfig } from "@mcbot/core/config.js";
 import { applyConfig } from "../../utils/applyConfig.js";
 import {
@@ -52,164 +57,186 @@ function enabledFeatureLabels(guild: GuildConfig): string[] {
   });
 }
 
+type ReloadResult = Awaited<ReturnType<typeof applyConfig>>;
+
+/** The one-line server diff for the audit log. */
+function changeDetail({ added, removed, replaced, changed, failed }: ReloadResult): string {
+  return (
+    [
+      added.length > 0 ? `added: ${added.join(",")}` : "",
+      removed.length > 0 ? `removed: ${removed.join(",")}` : "",
+      replaced.length > 0 ? `rebuilt: ${replaced.join(",")}` : "",
+      changed.length > 0 ? `changed: ${changed.join(",")}` : "",
+      failed.length > 0 ? `failed: ${failed.join(",")}` : "",
+    ]
+      .filter(Boolean)
+      .join("; ") || "no server changes"
+  );
+}
+
+const SHOWN_SETTING_CHANGES = 12;
+
+function reloadSummary(result: ReloadResult): string[] {
+  const { config: cfg, settingChanges, added, removed, replaced, changed, failed } = result;
+  const lines = [
+    t("config.sumServers", { servers: Object.keys(cfg.servers).join(", ") }),
+    t("config.sumGuilds", { count: Object.keys(cfg.guilds).length }),
+    t("config.sumAdmins", { count: cfg.adminUsers.length }),
+  ];
+
+  const serverChanges = [
+    ["config.added", added],
+    ["config.removed", removed],
+    ["config.rebuilt", replaced],
+    ["config.failed", failed],
+    ["config.needsRestart", changed],
+  ] as const;
+  for (const [key, list] of serverChanges) {
+    if (list.length > 0) lines.push(t(key, { list: list.join(", ") }));
+  }
+  for (const change of settingChanges.slice(0, SHOWN_SETTING_CHANGES)) {
+    lines.push(`~ ${change}`);
+  }
+  if (settingChanges.length > SHOWN_SETTING_CHANGES) {
+    lines.push(
+      t("config.moreChanges", { count: settingChanges.length - SHOWN_SETTING_CHANGES }),
+    );
+  }
+  if (
+    settingChanges.length === 0 &&
+    serverChanges.every(([, list]) => list.length === 0)
+  ) {
+    lines.push(t("config.noChanges"));
+  }
+  return lines;
+}
+
+async function reloadConfig(interaction: ChatInputCommandInteraction): Promise<void> {
+  // Only a failed rebuild is reported as restart-required.
+  const result = await applyConfig(interaction.client);
+
+  log.info("config", `Config reloaded by ${interaction.user.tag}`);
+
+  // Config reload is an operator-level mutation.
+  await auditAdminAction(interaction, {
+    action: "config reload",
+    detail: changeDetail(result),
+  });
+
+  const lines = reloadSummary(result);
+
+  await interaction.editReply({
+    embeds: [
+      createSuccessEmbed(
+        t("config.reloaded", { details: codeBlock(lines.join("\n")) }),
+        { title: t("config.reloadedTitle") },
+      ),
+    ],
+  });
+}
+
+type Config = ReturnType<typeof loadConfig>;
+
+/** Only the guild the command ran in; other guilds' setups stay private. */
+function guildOverview(cfg: Config, currentGuildId: string | undefined): string[] {
+  return Object.entries(cfg.guilds)
+    .filter(([guildId]) => guildId === currentGuildId)
+    .map(([guildId, gcfg]) => {
+      const features = enabledFeatureLabels(gcfg);
+      const defaultSrv = gcfg.defaultServer ? ` → ${gcfg.defaultServer}` : "";
+      return `${guildId}${defaultSrv}\n  ${features.length > 0 ? features.join(", ") : t("config.noFeatures")}`;
+    });
+}
+
+function addOverviewFields(embed: EmbedBuilder, cfg: Config, guildId: string | undefined): void {
+  // Servers overview
+  const serverLines = Object.entries(cfg.servers).map(
+    ([id, srv]) => `${id}: ${hostOnly(srv.apiUrl)}`,
+  );
+  const guildLines = guildOverview(cfg, guildId);
+
+  embed.addFields(
+    {
+      name: t("config.fieldClientId"),
+      value: codeBlock(cfg.clientId),
+      inline: true,
+    },
+    {
+      name: t("config.fieldServers", {
+        count: Object.keys(cfg.servers).length,
+      }),
+      value: codeBlock(serverLines.join("\n") || t("config.none")),
+      inline: false,
+    },
+    {
+      name: t("config.fieldGuild"),
+      value: codeBlock(guildLines.join("\n") || t("config.none")),
+      inline: false,
+    },
+    {
+      name: t("config.fieldAdmins"),
+      value: String(cfg.adminUsers.length),
+      inline: true,
+    },
+  );
+}
+
+function addMonitoringFields(embed: EmbedBuilder, cfg: Config): void {
+  const disabledCmds = Object.entries(cfg.commands)
+    .filter(([, v]) => v.enabled === false)
+    .map(([k]) => k);
+
+  if (disabledCmds.length > 0) {
+    embed.addFields({
+      name: t("config.fieldDisabled"),
+      value: codeBlock(disabledCmds.join(", ")),
+      inline: true,
+    });
+  }
+
+  embed.addFields(
+    {
+      name: t("config.fieldTpsThreshold"),
+      value: `${cfg.tpsWarningThreshold}`,
+      inline: true,
+    },
+    {
+      name: t("config.fieldTpsInterval"),
+      value: `${cfg.tpsPollIntervalMs / MS.second}s`,
+      inline: true,
+    },
+    {
+      name: t("config.fieldLeaderboardInterval"),
+      value: cfg.leaderboardInterval,
+      inline: true,
+    },
+  );
+}
+
+async function showConfig(interaction: ChatInputCommandInteraction): Promise<void> {
+  const cfg = loadConfig();
+
+  const embed = createEmbed({
+    title: t("config.title"),
+    color: EmbedColor.Info,
+  });
+
+  addOverviewFields(embed, cfg, interaction.guild?.id);
+  addMonitoringFields(embed, cfg);
+
+  embed.setFooter({
+    text: t("config.footer"),
+  });
+
+  await interaction.editReply({ embeds: [embed] });
+}
+
 export const execute = withErrorHandling(
   requireServerAdmin(async (interaction) => {
-    const sub = interaction.options.getSubcommand();
-
-    if (sub === "reload") {
-      // Only a failed rebuild is reported as restart-required.
-      const { config: cfg, settingChanges, added, removed, replaced, changed, failed } =
-        await applyConfig(interaction.client);
-      const after = Object.keys(cfg.servers);
-
-      log.info("config", `Config reloaded by ${interaction.user.tag}`);
-
-      // Config reload is an operator-level mutation.
-      await auditAdminAction(interaction, {
-        action: "config reload",
-        detail:
-          [
-            added.length > 0 ? `added: ${added.join(",")}` : "",
-            removed.length > 0 ? `removed: ${removed.join(",")}` : "",
-            replaced.length > 0 ? `rebuilt: ${replaced.join(",")}` : "",
-            changed.length > 0 ? `changed: ${changed.join(",")}` : "",
-            failed.length > 0 ? `failed: ${failed.join(",")}` : "",
-          ]
-            .filter(Boolean)
-            .join("; ") || "no server changes",
-      });
-
-      const lines = [
-        t("config.sumServers", { servers: after.join(", ") }),
-        t("config.sumGuilds", { count: Object.keys(cfg.guilds).length }),
-        t("config.sumAdmins", { count: cfg.adminUsers.length }),
-      ];
-
-      if (added.length > 0)
-        lines.push(t("config.added", { list: added.join(", ") }));
-      if (removed.length > 0)
-        lines.push(t("config.removed", { list: removed.join(", ") }));
-      if (replaced.length > 0)
-        lines.push(t("config.rebuilt", { list: replaced.join(", ") }));
-      if (failed.length > 0)
-        lines.push(t("config.failed", { list: failed.join(", ") }));
-      if (changed.length > 0) {
-        lines.push(t("config.needsRestart", { list: changed.join(", ") }));
-      }
-      for (const change of settingChanges.slice(0, 12)) {
-        lines.push(`~ ${change}`);
-      }
-      if (settingChanges.length > 12) {
-        lines.push(
-          t("config.moreChanges", { count: settingChanges.length - 12 }),
-        );
-      }
-      if (
-        settingChanges.length === 0 &&
-        added.length === 0 &&
-        removed.length === 0 &&
-        replaced.length === 0 &&
-        changed.length === 0 &&
-        failed.length === 0
-      ) {
-        lines.push(t("config.noChanges"));
-      }
-
-      await interaction.editReply({
-        embeds: [
-          createSuccessEmbed(
-            t("config.reloaded", { details: codeBlock(lines.join("\n")) }),
-            { title: t("config.reloadedTitle") },
-          ),
-        ],
-      });
-      return;
+    if (interaction.options.getSubcommand() === "reload") {
+      return reloadConfig(interaction);
     }
-
-    // ── show ──
-    const cfg = loadConfig();
-
-    // Servers overview
-    const serverLines = Object.entries(cfg.servers).map(
-      ([id, srv]) => `${id}: ${hostOnly(srv.apiUrl)}`,
-    );
-
-    // Only the guild the command ran in; other guilds' setups stay private.
-    const currentGuildId = interaction.guild?.id;
-    const guildLines = Object.entries(cfg.guilds)
-      .filter(([guildId]) => guildId === currentGuildId)
-      .map(([guildId, gcfg]) => {
-        const features = enabledFeatureLabels(gcfg);
-        const defaultSrv = gcfg.defaultServer ? ` → ${gcfg.defaultServer}` : "";
-        return `${guildId}${defaultSrv}\n  ${features.length > 0 ? features.join(", ") : t("config.noFeatures")}`;
-      });
-
-    // Commands overview
-    const disabledCmds = Object.entries(cfg.commands)
-      .filter(([, v]) => v.enabled === false)
-      .map(([k]) => k);
-
-    const embed = createEmbed({
-      title: t("config.title"),
-      color: EmbedColor.Info,
-    });
-
-    embed.addFields(
-      {
-        name: t("config.fieldClientId"),
-        value: codeBlock(cfg.clientId),
-        inline: true,
-      },
-      {
-        name: t("config.fieldServers", {
-          count: Object.keys(cfg.servers).length,
-        }),
-        value: codeBlock(serverLines.join("\n") || t("config.none")),
-        inline: false,
-      },
-      {
-        name: t("config.fieldGuild"),
-        value: codeBlock(guildLines.join("\n") || t("config.none")),
-        inline: false,
-      },
-      {
-        name: t("config.fieldAdmins"),
-        value: String(cfg.adminUsers.length),
-        inline: true,
-      },
-    );
-
-    if (disabledCmds.length > 0) {
-      embed.addFields({
-        name: t("config.fieldDisabled"),
-        value: codeBlock(disabledCmds.join(", ")),
-        inline: true,
-      });
-    }
-
-    embed.addFields(
-      {
-        name: t("config.fieldTpsThreshold"),
-        value: `${cfg.tpsWarningThreshold}`,
-        inline: true,
-      },
-      {
-        name: t("config.fieldTpsInterval"),
-        value: `${cfg.tpsPollIntervalMs / MS.second}s`,
-        inline: true,
-      },
-      {
-        name: t("config.fieldLeaderboardInterval"),
-        value: cfg.leaderboardInterval,
-        inline: true,
-      },
-    );
-
-    embed.setFooter({
-      text: t("config.footer"),
-    });
-
-    await interaction.editReply({ embeds: [embed] });
+    return showConfig(interaction);
   }),
   { ephemeral: true },
 );

@@ -10,7 +10,9 @@
  * so the page can explain a missing section instead of showing nothing.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
+import type { Static } from "@sinclair/typebox";
 import { MS } from "@mcbot/schema";
 import { ANALYTICS_CAP_HOURS } from "@mcbot/schema/analytics.js";
 import {
@@ -45,6 +47,7 @@ import { fetchDiscordUserName } from "../auth/discordRest.js";
 import { fetchIcon } from "../iconProxy.js";
 import { BadGateway, BadRequest, HttpError, NotFound } from "../errors.js";
 import { IdParams, PlayerListQuery, PlayerParams } from "./schemas.js";
+import type { Api } from "./api.js";
 import { clampIntParam } from "./query.js";
 import { requireServer } from "./support.js";
 
@@ -81,9 +84,60 @@ function requireMcName(raw: string): string {
   return raw;
 }
 
+/** The list request with every value checked, clamped and defaulted. */
+function listOptions(q: Static<typeof PlayerListQuery>) {
+    const status = oneOf<PlayerStatusFilter>(q.status, PLAYER_STATUS_FILTERS, "all", "status");
+  const sort = oneOf<PlayerSortField>(q.sort, PLAYER_SORT_FIELDS, "playtimeMs", "sort field");
+  const order = oneOf(q.order, ["asc", "desc"] as const, sort === "name" ? "asc" : "desc", "order");
+  const hours = clampIntParam(q.hours, {
+    def: DEFAULT_RANGE_HOURS,
+    min: 1,
+    max: ANALYTICS_CAP_HOURS.sessions,
+  });
+  const quietDays = clampIntParam(q.quietDays, { def: DEFAULT_QUIET_DAYS, min: 1, max: MAX_QUIET_DAYS });
+  const limit = clampIntParam(q.limit, PAGE_LIMIT);
+  const offset = clampIntParam(q.offset, OFFSET);
+  return { q: q.q, status, sort, order, hours, quietDays, limit, offset };
+}
+
+function listPlayers(serverId: string, query: Static<typeof PlayerListQuery>): PlayerListResponse {
+  const { q, status, sort, order, hours, quietDays, limit, offset } = listOptions(query);
+  const now = Date.now();
+  try {
+    const { rows, total } = listPlayerSummaries(serverId, {
+      now,
+      sinceMs: now - hours * MS.hour,
+      q,
+      status,
+      quietBeforeMs: now - quietDays * MS.day,
+      sort,
+      order,
+      limit,
+      offset,
+    });
+    return {
+      players: rows,
+      total,
+      rangeHours: hours,
+      historyDays: SESSION_RETENTION_DAYS,
+      limit,
+      offset,
+    };
+  } catch (err) {
+    log.error("web", `Player list for ${serverId} failed: ${errMsg(err)}`);
+    throw new HttpError(500, "Could not read session history.");
+  }
+}
+
 export function registerPlayerRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerPlayerList(api);
+  registerPlayerDetail(api);
+  registerPlayerHead(api);
+  registerHeadStatus(api);
+}
 
+function registerPlayerList(api: Api): void {
   api.get(
     "/api/servers/:id/players",
     {
@@ -94,47 +148,12 @@ export function registerPlayerRoutes(app: FastifyInstance): void {
       const serverId = req.params.id;
       requireServer(serverId);
 
-      const q = req.query;
-      const status = oneOf<PlayerStatusFilter>(q.status, PLAYER_STATUS_FILTERS, "all", "status");
-      const sort = oneOf<PlayerSortField>(q.sort, PLAYER_SORT_FIELDS, "playtimeMs", "sort field");
-      const order = oneOf(q.order, ["asc", "desc"] as const, sort === "name" ? "asc" : "desc", "order");
-      const hours = clampIntParam(q.hours, {
-        def: DEFAULT_RANGE_HOURS,
-        min: 1,
-        max: ANALYTICS_CAP_HOURS.sessions,
-      });
-      const quietDays = clampIntParam(q.quietDays, { def: DEFAULT_QUIET_DAYS, min: 1, max: MAX_QUIET_DAYS });
-      const limit = clampIntParam(q.limit, PAGE_LIMIT);
-      const offset = clampIntParam(q.offset, OFFSET);
-
-      const now = Date.now();
-      try {
-        const { rows, total } = listPlayerSummaries(serverId, {
-          now,
-          sinceMs: now - hours * MS.hour,
-          q: q.q,
-          status,
-          quietBeforeMs: now - quietDays * MS.day,
-          sort,
-          order,
-          limit,
-          offset,
-        });
-        return {
-          players: rows,
-          total,
-          rangeHours: hours,
-          historyDays: SESSION_RETENTION_DAYS,
-          limit,
-          offset,
-        };
-      } catch (err) {
-        log.error("web", `Player list for ${serverId} failed: ${errMsg(err)}`);
-        throw new HttpError(500, "Could not read session history.");
-      }
+      return listPlayers(serverId, req.query);
     },
   );
+}
 
+function registerPlayerDetail(api: Api): void {
   api.get(
     "/api/servers/:id/players/:name",
     {
@@ -163,7 +182,9 @@ export function registerPlayerRoutes(app: FastifyInstance): void {
       return detail;
     },
   );
+}
 
+function registerPlayerHead(api: Api): void {
   // Heads are fetched by name from one fixed host and served same-origin, so
   // the CSP stays closed to third-party images and the viewer's address is
   // not sent to it. Never an open relay: the host is a constant.
@@ -190,7 +211,9 @@ export function registerPlayerRoutes(app: FastifyInstance): void {
       }
     },
   );
+}
 
+function registerHeadStatus(api: Api): void {
   api.get(
     "/api/servers/:id/players/:name/head/info",
     {
@@ -222,3 +245,5 @@ export function registerPlayerRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerPlayerRoutes };

@@ -74,6 +74,52 @@ export function confirmOptions(
   };
 }
 
+interface ActionContext {
+  notify: ReturnType<typeof useNotify>;
+  confirmAction: ReturnType<typeof useConfirmAction>;
+  afterAction: () => Promise<unknown>;
+  dismiss(serverId: string): void;
+  setJob(serverId: string, job: ServerActionJob): void;
+  isRunning(serverId: string): boolean;
+}
+
+const failedJob = (
+  action: ServerOperatorAction,
+  startedAt: number,
+  exitCode: number | null | undefined,
+  output: string,
+  note: string,
+): ServerActionJob => ({ action, state: "failed", startedAt, exitCode, output, note });
+
+/** Resolves true when the script ran and succeeded; false when declined, already running, or failed. */
+async function performAction(ctx: ActionContext, server: ServerStatus, action: ServerOperatorAction): Promise<boolean> {
+  const { notify, confirmAction, dismiss, setJob } = ctx;
+  const id = server.id;
+  if (ctx.isRunning(id)) return false;
+  const options = confirmOptions(server, action);
+  if (options && (await confirmAction(options)) !== "confirm") return false;
+
+  const startedAt = Date.now();
+  const note = t("servers.job.runningNote");
+  setJob(id, { action, state: "running", startedAt, exitCode: undefined, output: "", note });
+  let succeeded = false;
+  try {
+    const res = await apiSend<ScriptResponse>("POST", `/api/servers/${encodeURIComponent(id)}/${action}`);
+    succeeded = res.ok;
+    if (res.ok) {
+      dismiss(id);
+      notify.ok(t(`servers.done.${action}`, { server: id }), t(`servers.doneDetail.${action}`, { server: id }));
+    } else {
+      setJob(id, failedJob(action, startedAt, res.exitCode, scriptOutput(res), t("servers.job.failedNote")));
+    }
+  } catch (err) {
+    const failure = t("servers.job.requestFailed", { message: errorMessage(err) });
+    setJob(id, failedJob(action, startedAt, undefined, "", failure));
+  }
+  await ctx.afterAction();
+  return succeeded;
+}
+
 /**
  * Server operations for the Servers view: confirm at the level the action
  * needs, run it, and keep a job per server while the script runs or after it
@@ -99,55 +145,9 @@ export function useServerActions(afterAction: () => Promise<unknown>) {
     jobs.value = { ...jobs.value, [serverId]: job };
   }
 
-  /** Resolves true when the script ran and succeeded; false when declined, already running, or failed. */
-  async function runAction(server: ServerStatus, action: ServerOperatorAction): Promise<boolean> {
-    const id = server.id;
-    if (isRunning(id)) return false;
-    const options = confirmOptions(server, action);
-    if (options && (await confirmAction(options)) !== "confirm") return false;
-
-    const startedAt = Date.now();
-    setJob(id, {
-      action,
-      state: "running",
-      startedAt,
-      exitCode: undefined,
-      output: "",
-      note: t("servers.job.runningNote"),
-    });
-    let succeeded = false;
-    try {
-      const res = await apiSend<ScriptResponse>(
-        "POST",
-        `/api/servers/${encodeURIComponent(id)}/${action}`,
-      );
-      succeeded = res.ok;
-      if (res.ok) {
-        dismiss(id);
-        notify.ok(t(`servers.done.${action}`, { server: id }), t(`servers.doneDetail.${action}`, { server: id }));
-      } else {
-        setJob(id, {
-          action,
-          state: "failed",
-          startedAt,
-          exitCode: res.exitCode,
-          output: scriptOutput(res),
-          note: t("servers.job.failedNote"),
-        });
-      }
-    } catch (err) {
-      setJob(id, {
-        action,
-        state: "failed",
-        startedAt,
-        exitCode: undefined,
-        output: "",
-        note: t("servers.job.requestFailed", { message: errorMessage(err) }),
-      });
-    }
-    await afterAction();
-    return succeeded;
-  }
+  const ctx: ActionContext = { notify, confirmAction, afterAction, dismiss, setJob, isRunning };
+  const runAction = (server: ServerStatus, action: ServerOperatorAction): Promise<boolean> =>
+    performAction(ctx, server, action);
 
   return { jobs, isRunning, runAction, dismiss };
 }

@@ -3,7 +3,7 @@
  * Minecraft username (who added/removed it, when, on which server) and the
  * linked Discord account, in one place.
  */
-import { SlashCommandBuilder } from "discord.js";
+import { SlashCommandBuilder, type EmbedBuilder } from "discord.js";
 import { formatLastSeen } from "../../utils/discordTime.js";
 import { createEmbed } from "../../utils/embeds/embedUtils.js";
 import { withErrorHandling, requireServerAdmin } from "../middleware.js";
@@ -72,6 +72,68 @@ function notesFor(
   return lines.join("\n");
 }
 
+type AuditEntry = NonNullable<Awaited<ReturnType<typeof getAuditEntry>>>;
+
+function addAuditFields(embed: EmbedBuilder, audit: AuditEntry): void {
+  if (audit.addedBy) {
+    embed.addFields(
+      {
+        name: t("whois.addedBy"),
+        value: `${audit.addedBy} (<@${audit.addedById}>)`,
+        inline: true,
+      },
+      { name: t("whois.addedAt"), value: audit.addedAt ?? t("common.unknownValue"), inline: true },
+      { name: t("whois.server"), value: audit.server ?? t("common.unknownValue"), inline: true },
+    );
+  }
+  if (audit.uuid) {
+    embed.addFields({
+      name: t("whois.uuid"),
+      value: `\`${audit.uuid}\``,
+      inline: false,
+    });
+  }
+  if (audit.removedBy) {
+    embed.addFields(
+      {
+        name: t("whois.removedBy"),
+        value: `${audit.removedBy} (<@${audit.removedById}>)`,
+        inline: true,
+      },
+      {
+        name: t("whois.removedAt"),
+        value: audit.removedAt ?? t("common.unknownValue"),
+        inline: true,
+      },
+    );
+  }
+}
+
+function addActivityFields(
+  embed: EmbedBuilder,
+  username: string,
+  notesStore: PlayerNotesStore,
+  uuid: string | undefined,
+): void {
+  const lastSeen = crossServerLastSeen(username);
+  if (lastSeen) {
+    embed.addFields({
+      name: t("whois.lastSeen"),
+      value: lastSeen.text,
+      inline: false,
+    });
+  }
+
+  const notes = notesFor(notesStore, uuid, username);
+  if (notes) {
+    embed.addFields({
+      name: t("whois.notes"),
+      value: notes,
+      inline: false,
+    });
+  }
+}
+
 export const data = new SlashCommandBuilder()
   .setName("whois")
   .setDescription("Show whitelist audit info and linked Discord account")
@@ -105,61 +167,14 @@ export const execute = withErrorHandling(
       title: t("whois.title", { username: audit?.username ?? username }),
     });
 
-    if (audit?.addedBy) {
-      embed.addFields(
-        {
-          name: t("whois.addedBy"),
-          value: `${audit.addedBy} (<@${audit.addedById}>)`,
-          inline: true,
-        },
-        { name: t("whois.addedAt"), value: audit.addedAt ?? t("common.unknownValue"), inline: true },
-        { name: t("whois.server"), value: audit.server ?? t("common.unknownValue"), inline: true },
-      );
-    }
-    if (audit?.uuid) {
-      embed.addFields({
-        name: t("whois.uuid"),
-        value: `\`${audit.uuid}\``,
-        inline: false,
-      });
-    }
-    if (audit?.removedBy) {
-      embed.addFields(
-        {
-          name: t("whois.removedBy"),
-          value: `${audit.removedBy} (<@${audit.removedById}>)`,
-          inline: true,
-        },
-        {
-          name: t("whois.removedAt"),
-          value: audit.removedAt ?? t("common.unknownValue"),
-          inline: true,
-        },
-      );
-    }
+    if (audit) addAuditFields(embed, audit);
     embed.addFields({
       name: t("whois.linkedAccount"),
       value: linkedDiscordId ? `<@${linkedDiscordId}>` : t("whois.notLinked"),
       inline: false,
     });
 
-    const lastSeen = crossServerLastSeen(username);
-    if (lastSeen) {
-      embed.addFields({
-        name: t("whois.lastSeen"),
-        value: lastSeen.text,
-        inline: false,
-      });
-    }
-
-    const notes = notesFor(notesStore, audit?.uuid ?? undefined, username);
-    if (notes) {
-      embed.addFields({
-        name: t("whois.notes"),
-        value: notes,
-        inline: false,
-      });
-    }
+    addActivityFields(embed, username, notesStore, audit?.uuid ?? undefined);
 
     await interaction.editReply({ embeds: [embed] });
   }),

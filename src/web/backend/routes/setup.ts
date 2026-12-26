@@ -15,6 +15,7 @@
  * rendered by the one error handler, no per-route reply.code().send().
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { readRawConfig } from "@mcbot/core/utils/config/configService.js";
 import {
@@ -27,6 +28,7 @@ import { currentSession, isSysadmin, canManageGuild, type Session } from "../aut
 import { visibleServerIds } from "../auth/capabilities.js";
 import { Forbidden } from "../errors.js";
 import { IdParams } from "./schemas.js";
+import type { Api } from "./api.js";
 
 /** The 403 a guild-scoped route throws when the caller doesn't manage it. */
 function assertManages(session: Session, guildId: string): void {
@@ -37,7 +39,11 @@ function assertManages(session: Session, guildId: string): void {
 
 export function registerSetupRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerGuildLookups(api);
+  registerServerNames(api);
+}
 
+function registerGuildLookups(api: Api): void {
   // The guilds the caller may configure: sysadmins see every guild the bot
   // is in; everyone else only the guilds they manage. This is what feeds
   // guild names/icons and the setup wizard's picker.
@@ -81,7 +87,9 @@ export function registerSetupRoutes(app: FastifyInstance): void {
       }
     },
   );
+}
 
+function registerServerNames(api: Api): void {
   // The Minecraft server names, for the wizard's "default server" picker.
   //
   // Filtered to what the caller may read, not gated on sysadmin. It was
@@ -104,3 +112,5 @@ export function registerSetupRoutes(app: FastifyInstance): void {
     return { servers };
   });
 }
+
+export const routes: RouteModule = { scope: "guild", register: registerSetupRoutes };

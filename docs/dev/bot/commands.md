@@ -4,6 +4,11 @@ Commands are auto-discovered: any file under `src/bot/commands/` (except
 `middleware.ts`) that exports `data` and `execute` is loaded and registered at
 startup. There is no central registry to edit.
 
+The loader reads the compiled directory, and `tsc` never deletes the output of a removed
+source file. Every `npm run build*`, `npm run dev` and `dev-up.mjs` therefore runs
+`scripts/clean-stale-dist.mjs` first, which deletes compiled files whose source is gone. The
+same holds for route modules and bot features.
+
 Categories are directories: `admin/`, `info/`, `stats/`, `server/`,
 `moderation/`, `connection/`, `general/`. `shared/` holds helpers several
 commands use, not commands. (`communication/` exists only for in-game
@@ -54,6 +59,7 @@ What the pieces buy you:
   `{ defer: false }` if you must reply immediately yourself.
 - **`requireServerAdmin(...)`**, wrapped *inside* `withErrorHandling`, is the
   admin gate. It fails closed.
+- **`serverOption` and `playerOption(description)`** from `commands/shared/options.ts` declare the two options most commands share: `.addStringOption(serverOption)`. Use them instead of spelling the option out again.
 - **Autocomplete is free for known option names.** An option literally named
   `server` with `.setAutocomplete(true)` gets server-ID autocomplete, handled
   centrally in `index.ts`. Options named `player`, `player1`, `player2` get

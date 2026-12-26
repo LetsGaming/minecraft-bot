@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, type ComputedRef, type Ref } from "vue";
 import { UnauthorizedError, ApiError } from "../api";
 import type {
   InstalledMod,
@@ -46,35 +46,30 @@ function failureOf(err: unknown): RequestFailure {
   };
 }
 
-/**
- * The installed half of the Mods view: the list, the update check, and one
- * action per row at a time while the other rows stay usable. Failures are
- * kept as state for the view to show; nothing is swallowed except a 401,
- * which the shell turns into the login screen.
- */
-export function useInstalledMods(api: InstalledModsApi) {
+function callRow(api: InstalledModsApi, slug: string, action: RowAction) {
+  switch (action) {
+    case "update":
+      return api.updateOne(slug);
+    case "remove":
+      return api.remove(slug);
+    case "disable":
+      return api.disable(slug);
+    case "enable":
+      return api.enable(slug);
+  }
+}
+
+function rowOutcome(action: RowAction, r: ModApplyResult | ModRemoveResult | ModToggleResult): RowOutcome {
+  let changed = action === "update" ? ((r as ModApplyResult).updated?.length ?? 0) : 1;
+  if (!r.ok) changed = 0;
+  return { ok: r.ok, error: r.ok ? "" : (r.error ?? ""), changed };
+}
+
+function useModList(api: InstalledModsApi) {
   const installed = ref<InstalledMods | null>(null);
   const loading = ref(false);
   const loadError = ref<RequestFailure | null>(null);
-
-  const updates = ref<Map<string, string>>(new Map());
-  const checkingUpdates = ref(false);
-  const updatesError = ref("");
-  const applyingAll = ref(false);
-
-  /** Slugs changed in this session; the running server picks them up on its next start. */
-  const changedSinceLoad = reactive(new Set<string>());
-
-  const rows = useRowBusy<string>();
-
   const mods = computed<InstalledMod[]>(() => installed.value?.mods ?? []);
-  /** Only installed mods count; the update check may still list one removed since. */
-  const updateCount = computed(() => mods.value.filter((m) => updates.value.has(m.slug)).length);
-
-  function hasUpdate(slug: string): boolean {
-    return updates.value.has(slug);
-  }
-
   const loads = latest();
 
   /** Only the newest read is adopted, so a slow answer for a server left behind cannot replace the new list. */
@@ -93,6 +88,24 @@ export function useInstalledMods(api: InstalledModsApi) {
     }
   }
 
+  function resetList(): void {
+    loads.cancel();
+    loading.value = false;
+    installed.value = null;
+    loadError.value = null;
+  }
+
+  return { installed, mods, loading, loadError, load, resetList };
+}
+
+function useUpdateCheck(api: InstalledModsApi, mods: ComputedRef<InstalledMod[]>) {
+  const updates = ref<Map<string, string>>(new Map());
+  const checkingUpdates = ref(false);
+  const updatesError = ref("");
+  /** Only installed mods count; the update check may still list one removed since. */
+  const updateCount = computed(() => mods.value.filter((m) => updates.value.has(m.slug)).length);
+  const hasUpdate = (slug: string): boolean => updates.value.has(slug);
+
   async function refreshUpdates(refresh = true): Promise<void> {
     checkingUpdates.value = true;
     try {
@@ -110,18 +123,42 @@ export function useInstalledMods(api: InstalledModsApi) {
     }
   }
 
-  function call(slug: string, action: RowAction) {
-    switch (action) {
-      case "update":
-        return api.updateOne(slug);
-      case "remove":
-        return api.remove(slug);
-      case "disable":
-        return api.disable(slug);
-      case "enable":
-        return api.enable(slug);
+  return { updates, checkingUpdates, updatesError, updateCount, hasUpdate, refreshUpdates };
+}
+
+interface ActionSource {
+  api: InstalledModsApi;
+  load(): Promise<void>;
+  refreshUpdates(refresh: boolean): Promise<void>;
+}
+
+async function applyEvery(
+  { api, load, refreshUpdates }: ActionSource,
+  applyingAll: Ref<boolean>,
+  changedSinceLoad: Set<string>,
+): Promise<RowOutcome> {
+  if (applyingAll.value) return { ok: false, error: "", changed: 0 };
+  applyingAll.value = true;
+  try {
+    const r = await api.applyUpdates();
+    const changed = r.updated?.length ?? 0;
+    if (r.ok) {
+      for (const u of r.updated ?? []) changedSinceLoad.add(u.slug);
+      await Promise.all([load(), refreshUpdates(true)]);
     }
+    return { ok: r.ok, error: r.ok ? "" : (r.error ?? ""), changed };
+  } catch (err) {
+    return { ok: false, error: failureOf(err).message, changed: 0 };
+  } finally {
+    applyingAll.value = false;
   }
+}
+
+function useModActions({ api, load, refreshUpdates }: ActionSource) {
+  const applyingAll = ref(false);
+  /** Slugs changed in this session; the running server picks them up on its next start. */
+  const changedSinceLoad = reactive(new Set<string>());
+  const rows = useRowBusy<string>();
 
   /**
    * Runs one action on one row and reloads what it changed. The update check
@@ -134,10 +171,7 @@ export function useInstalledMods(api: InstalledModsApi) {
       async () => {
         let outcome: RowOutcome;
         try {
-          const r = await call(slug, action);
-          let changed = action === "update" ? ((r as ModApplyResult).updated?.length ?? 0) : 1;
-          if (!r.ok) changed = 0;
-          outcome = { ok: r.ok, error: r.ok ? "" : (r.error ?? ""), changed };
+          outcome = rowOutcome(action, await callRow(api, slug, action));
         } catch (err) {
           return { ok: false, error: failureOf(err).message, changed: 0 };
         }
@@ -154,54 +188,31 @@ export function useInstalledMods(api: InstalledModsApi) {
     );
   }
 
-  async function applyAll(): Promise<RowOutcome> {
-    if (applyingAll.value) return { ok: false, error: "", changed: 0 };
-    applyingAll.value = true;
-    try {
-      const r = await api.applyUpdates();
-      const changed = r.updated?.length ?? 0;
-      if (r.ok) {
-        for (const u of r.updated ?? []) changedSinceLoad.add(u.slug);
-        await Promise.all([load(), refreshUpdates(true)]);
-      }
-      return { ok: r.ok, error: r.ok ? "" : (r.error ?? ""), changed };
-    } catch (err) {
-      return { ok: false, error: failureOf(err).message, changed: 0 };
-    } finally {
-      applyingAll.value = false;
-    }
-  }
+  return {
+    applyingAll, changedSinceLoad, runRow,
+    applyAll: (): Promise<RowOutcome> => applyEvery({ api, load, refreshUpdates }, applyingAll, changedSinceLoad),
+    isBusy: rows.isBusy, isLocked: rows.isLocked, busyLabel: rows.busyLabel,
+  };
+}
+
+/**
+ * The installed half of the Mods view: the list, the update check, and one
+ * action per row at a time while the other rows stay usable. Failures are
+ * kept as state for the view to show; nothing is swallowed except a 401,
+ * which the shell turns into the login screen.
+ */
+export function useInstalledMods(api: InstalledModsApi) {
+  const { resetList, ...list } = useModList(api);
+  const check = useUpdateCheck(api, list.mods);
+  const actions = useModActions({ api, load: list.load, refreshUpdates: check.refreshUpdates });
 
   /** A server switch: forget the old server's list, errors and markers. */
   function reset(): void {
-    loads.cancel();
-    loading.value = false;
-    installed.value = null;
-    loadError.value = null;
-    updates.value = new Map();
-    updatesError.value = "";
-    changedSinceLoad.clear();
+    resetList();
+    check.updates.value = new Map();
+    check.updatesError.value = "";
+    actions.changedSinceLoad.clear();
   }
 
-  return {
-    installed,
-    mods,
-    loading,
-    loadError,
-    updates,
-    updateCount,
-    checkingUpdates,
-    updatesError,
-    applyingAll,
-    changedSinceLoad,
-    isBusy: rows.isBusy,
-    isLocked: rows.isLocked,
-    busyLabel: rows.busyLabel,
-    hasUpdate,
-    load,
-    refreshUpdates,
-    runRow,
-    applyAll,
-    reset,
-  };
+  return { ...list, ...check, ...actions, reset };
 }

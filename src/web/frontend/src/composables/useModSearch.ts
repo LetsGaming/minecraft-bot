@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, type Ref } from "vue";
 import type { ModProjectDetail, ModSearchHit } from "../api";
 import { apiErrorText } from "../utils/errorMessage";
 import type { useMods } from "./useMods";
@@ -6,12 +6,8 @@ import type { useMods } from "./useMods";
 export const CATALOG_PAGE = 20;
 const SEARCH_DEBOUNCE_MS = 300;
 
-/**
- * The Modrinth catalogue panel's state: the query and filters, the current
- * page of hits, and the version picker opened under one hit. A late answer to
- * an older search never replaces a newer one.
- */
-export function useModSearch(mods: ReturnType<typeof useMods>, server: () => string) {
+/** The query, the filters and the current page of hits. */
+function useCatalogHits(mods: ReturnType<typeof useMods>, server: () => string, openSlug: Ref<string | null>) {
   const query = ref("");
   const sort = ref("relevance");
   const compatible = ref(true);
@@ -23,15 +19,6 @@ export function useModSearch(mods: ReturnType<typeof useMods>, server: () => str
   /** False until the first search for this server answered, so nothing reads as "no results" early. */
   const searched = ref(false);
   const offset = ref(0);
-  const page = computed(() => Math.floor(offset.value / CATALOG_PAGE) + 1);
-  const totalPages = computed(() => Math.max(1, Math.ceil(total.value / CATALOG_PAGE)));
-
-  const openSlug = ref<string | null>(null);
-  const detail = ref<ModProjectDetail | null>(null);
-  const loadingDetail = ref(false);
-  const detailError = ref("");
-
-  let searchTimer: number | undefined;
   let searchSeq = 0;
 
   async function runSearch(): Promise<void> {
@@ -65,6 +52,16 @@ export function useModSearch(mods: ReturnType<typeof useMods>, server: () => str
     }
   }
 
+  return { query, sort, compatible, hideClientOnly, results, total, searching, searchError, searched, offset, runSearch };
+}
+
+/** The ways a search is started again: typing, a filter and the pager. */
+function useCatalogNavigation(hits: ReturnType<typeof useCatalogHits>) {
+  const { compatible, hideClientOnly, total, offset, runSearch } = hits;
+  const page = computed(() => Math.floor(offset.value / CATALOG_PAGE) + 1);
+  const totalPages = computed(() => Math.max(1, Math.ceil(total.value / CATALOG_PAGE)));
+  let searchTimer: number | undefined;
+
   function resetSearch(): Promise<void> {
     offset.value = 0;
     return runSearch();
@@ -91,6 +88,17 @@ export function useModSearch(mods: ReturnType<typeof useMods>, server: () => str
     void runSearch();
   }
 
+  onBeforeUnmount(() => window.clearTimeout(searchTimer));
+
+  return { page, totalPages, resetSearch, onQueryInput, toggleCompatible, toggleClientOnly, goToPage };
+}
+
+/** The version picker opened under one hit. */
+function useCatalogDetail(mods: ReturnType<typeof useMods>, openSlug: Ref<string | null>) {
+  const detail = ref<ModProjectDetail | null>(null);
+  const loadingDetail = ref(false);
+  const detailError = ref("");
+
   async function loadDetail(hit: ModSearchHit): Promise<void> {
     detail.value = null;
     detailError.value = "";
@@ -114,21 +122,32 @@ export function useModSearch(mods: ReturnType<typeof useMods>, server: () => str
     void loadDetail(hit);
   }
 
+  return { detail, loadingDetail, detailError, loadDetail, toggleVersions };
+}
+
+/**
+ * The Modrinth catalogue panel's state: the query and filters, the current
+ * page of hits, and the version picker opened under one hit. A late answer to
+ * an older search never replaces a newer one.
+ */
+export function useModSearch(mods: ReturnType<typeof useMods>, server: () => string) {
+  const openSlug = ref<string | null>(null);
+  const hits = useCatalogHits(mods, server, openSlug);
+  const { query, sort, compatible, hideClientOnly, results, total, searching, searchError, searched, runSearch } = hits;
+
   /** A server switch: forget the old server's hits. */
   function reset(): void {
     openSlug.value = null;
-    searched.value = false;
-    results.value = [];
+    hits.searched.value = false;
+    hits.results.value = [];
   }
-
-  onBeforeUnmount(() => window.clearTimeout(searchTimer));
 
   return {
     query, sort, compatible, hideClientOnly,
     results, total, searching, searchError, searched,
-    page, totalPages,
-    openSlug, detail, loadingDetail, detailError,
-    runSearch, resetSearch, onQueryInput, toggleCompatible, toggleClientOnly, goToPage,
-    loadDetail, toggleVersions, reset,
+    openSlug, runSearch,
+    ...useCatalogNavigation(hits),
+    ...useCatalogDetail(mods, openSlug),
+    reset,
   };
 }

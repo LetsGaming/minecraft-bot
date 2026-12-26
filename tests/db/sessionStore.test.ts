@@ -178,6 +178,18 @@ describe("listPlayerSummaries", () => {
     expect(page.total).toBe(4);
   });
 
+  it("a page past the end has no rows and still reports the full total", () => {
+    seed();
+    const page = listPlayerSummaries("smp", { sinceMs: 0, now, sort: "name", order: "asc", limit: 2, offset: 10 });
+    expect(page.rows).toEqual([]);
+    expect(page.total).toBe(4);
+  });
+
+  it("reports a total of 0 when nothing matches", () => {
+    seed();
+    expect(listPlayerSummaries("smp", { sinceMs: 0, now, q: "nobody" })).toEqual({ rows: [], total: 0 });
+  });
+
   it("is scoped to one server", () => {
     seed();
     openSession("other", "Elsewhere", 1);

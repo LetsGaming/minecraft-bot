@@ -17,6 +17,10 @@ npx vitest run tests/commands/daily.test.ts
 npx vitest run -t "streak"
 ```
 
+In a new `git worktree`, run `npm ci` there first. Without it, vitest cannot start: the
+dashboard's packages live in `src/web/node_modules`, which a parent directory lookup does
+not reach.
+
 ## Layout and conventions
 
 - All tests live in `tests/`, named `<area>.test.ts`, and cover every workspace from one suite. They are excluded from the production build.
@@ -188,6 +192,67 @@ When you change a fixture, mirror the real artifact rather than guessing:
 that fixture used an array — which the wrapper happily read as slugs `["0",
 "1"]`. The check caught its own fixture, which is the correct outcome and a
 good argument for scaffolding real shapes.
+
+## Regression tests
+
+A bug fix comes with a test that fails without the fix. The table below maps every past fix
+commit whose behavior a unit test can check to the test that guards it. `git log --grep='^fix' -i`
+lists 61 fix commits; the other 34 are not in the table: 29 fixed something a unit test cannot
+see (a Dockerfile, a workflow, a dependency bump, a doc link, or an import path the compiler
+now rejects), and 5 fixed a feature that no longer exists.
+
+When you add a fix, add its row.
+
+| Commit | Date | Fix | Guarded by |
+|---|---|---|---|
+| `f91518b` | 2026-11-21 | Key player heads by the skin hash from mojang | `tests/utils/playerHead.test.ts`, `tests/utils/skinResolver.test.ts`, `tests/watchers/watchers.test.ts` |
+| `1b8713a` | 2026-11-20 | Tidy status latency, daily history roles and the rare tier color | `tests/bot/discordSnapshots/history.test.ts`, `tests/bot/itemBlocks.test.ts`, `tests/commands/statusPing.test.ts` |
+| `cb11d3c` | 2026-11-20 | Clarify the daily cooldown, streak bar and queued reply | `tests/bot/discordSnapshots/daily.test.ts` |
+| `72c24cd` | 2026-10-21 | Skip leading tags in relay names and stop ad blockers hiding the add-item dialog | `tests/watchers/relay/relayUnits.test.ts`, `tests/web/components/addItemDialogClasses.test.ts` |
+| `2b354da` | 2026-10-16 | One URL per player: draw every head from the player's name | `tests/utils/mcHeads.test.ts` |
+| `2932f84` | 2026-10-15 | Closing a finished job stays closed; each page shows only its own kind | `tests/web/useServerUpgrade.test.ts`, `tests/web/components/jobViews.test.ts` |
+| `628bfd9` | 2026-10-14 | Server events on Minecraft 26.3; upgrade steps the job moved past count as done | `tests/watchers/eventForgery.test.ts`, `tests/utils/consoleResponse.test.ts`, `tests/watchers/upgradeMonitor.test.ts` |
+| `bcce9be` | 2026-10-14 | Lighter overlay over terrain and clear message for a missing prune plan | `tests/web/upgradeRoutes.test.ts` |
+| `e0357ec` | 2026-10-10 | Wave 1: audit and refactor of bot, wrapper contract and dashboard (7.0.0) | `tests/server/serverInstance.test.ts`, `tests/commands/moderation.test.ts`, `tests/utils/cache.test.ts`, `tests/web/authHardening.test.ts` |
+| `f0781d7` | 2026-09-22 | Prevent dropdown hijacking in config editor by refining reference field detection | `tests/web/schemaField.test.ts`, `tests/web/components/schemaFieldReference.test.ts` |
+| `a02a684` | 2026-08-18 | Close div tag in ModsView component for proper layout | `tests/web/components/modsView.test.ts` |
+| `413d1ce` | 2026-07-07 | Improve error handling and logging for web dashboard startup failures in Docker | `tests/web/backendStartup.test.ts`, `tests/utils/loggerFallback.test.ts` |
+| `3fc780f` | 2026-07-07 | Prevent web dashboard crash-loop on SQLite store failure in Docker | `tests/web/backendStartup.test.ts` |
+| `645ed32` | 2026-04-27 | Improve fallback logic for loading v2 snapshots in daily diff | `tests/minecraft/snapshotUtils.test.ts` |
+| `b679c3e` | 2026-04-21 | Correct timezone offset calculation in nextMidnightEpoch function | `tests/utils/timezones.test.ts` |
+| `0a9647f` | 2025-12-02 | Enhance !chunkbase command to send clickable tellraw message with Chunkbase map URL; remove unnecessary coordsParam assignment | `tests/ingame/playerheadCommand.test.ts`, `tests/ingame/chunkbaseCommand.test.ts` |
+| `ef7d47c` | 2025-10-07 | Fix coordinate parameter format in chunkbase command URL | `tests/minecraft/chunkbaseUrl.test.ts` |
+| `9afedb1` | 2025-06-29 | Fix item names in daily rewards JSON for consistency with Minecraft naming conventions | `tests/schema/dailyRewards.test.ts` |
+| `a5a5370` | 2025-06-21 | Fix item names in daily rewards JSON and adjust weights for consistency | `tests/schema/dailyRewards.test.ts` |
+| `3c0ec65` | 2025-06-20 | Fix variable declaration for displayValue in formatDistance function | `tests/minecraft/statUtils_extra.test.ts` |
+| `985d424` | 2025-06-17 | Fix regex pattern in handleLogLine function to correctly capture username format | `tests/commands/link.test.ts`, `tests/watchers/chatForgery.test.ts` |
+| `b42cc50` | 2025-06-16 | Fix flattenStats function to correctly handle nested stats structure | `tests/minecraft/statUtils.test.ts` |
+| `21bbabc` | 2025-06-16 | Fix flattenStats function to handle stats structure more robustly | `tests/minecraft/statUtils.test.ts` |
+| `b424d68` | 2025-06-16 | Fix stat key references for mob kills and update playtime category in getStatValue function | `tests/minecraft/statUtils_extra.test.ts` |
+| `d3d1014` | 2025-06-16 | Fix formatPlaytime function to handle zero ticks correctly | `tests/minecraft/statUtils_extra.test.ts` |
+| `ba16937` | 2025-06-16 | Fix playtime stat key in playtime command to include namespace | `tests/minecraft/statUtils_extra.test.ts` |
+| `341820c` | 2025-06-15 | Fix reply method in stats command to ensure proper interaction response | `tests/commands/stats_command.test.ts` |
+
+Each test added after the fact (the last file in the rows for `413d1ce`, `3fc780f`, `0a9647f`,
+`72c24cd`, `2932f84`, `f0781d7` and `1b8713a`) was checked by undoing the fix and watching the
+test fail.
+
+## Property tests
+
+[`tests/suites/invariants.property.test.ts`](../../tests/suites/invariants.property.test.ts)
+states rules that must hold for every input and lets [fast-check](https://fast-check.dev)
+search for a counterexample: console input never carries a control character or half a
+character, a console command is one line or is refused, the next scheduled time is later and
+at most 25 hours away in every time zone, masking and merging secrets gives the config back,
+the reward pool parsers never throw, and playtime per day adds up to the time played.
+
+Two things to know when you add one:
+
+- **Return the assertion.** In fast-check 5 `fc.assert` returns a promise. Without
+  `return fc.assert(...)` the test passes and the failure shows up as a stray error.
+- **Ask for long input.** A default string is short. A rule about a length limit needs
+  `size: "max"`, and a rule about emoji or line breaks needs a generator that produces them
+  often (see `anyText` in the file).
 
 ## Coverage expectations
 

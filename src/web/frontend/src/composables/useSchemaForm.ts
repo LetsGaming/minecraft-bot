@@ -1,4 +1,4 @@
-import { computed, provide, ref, type InjectionKey } from "vue";
+import { computed, provide, ref, type ComputedRef, type InjectionKey, type Ref } from "vue";
 import { isSecretConfigPath } from "@mcbot/schema";
 import type { Definitions } from "../components/schema/schemaField";
 import {
@@ -11,6 +11,7 @@ import {
   valueAt,
   walkFields,
   type DocChange,
+  type FieldEntry,
 } from "../components/schema/formIndex";
 import { parseFieldError } from "../utils/fieldErrors";
 import { t } from "../i18n";
@@ -65,17 +66,8 @@ export interface FieldIssue {
   message: string;
 }
 
-export function useSchemaForm(source: SchemaFormSource) {
-  const revealed = ref<Set<string>>(new Set());
-
-  const entries = computed(() =>
-    walkFields(source.props(), source.draft(), source.definitions(), [], {
-      entryLabel: source.entryLabel,
-    }),
-  );
-
-  const filter = computed(() => filterFields(entries.value, source.query()));
-
+/** Everything wrong with the form's fields: what it sees itself and what the server reported. */
+function useFormIssues(source: SchemaFormSource, entries: ComputedRef<FieldEntry[]>) {
   /** Problems the form can see before saving; they block Save. */
   const problems = computed<FieldIssue[]>(() =>
     entries.value.flatMap((entry) => {
@@ -111,15 +103,19 @@ export function useSchemaForm(source: SchemaFormSource) {
     return out;
   });
 
-  const conflictKeys = computed(
-    () => new Set(source.conflicts().map((c) => pathKeyOf(c.keyPath))),
-  );
+  return { problems, attached, messages, issues, problemPrefixes };
+}
 
-  const changes = computed<DocChange[]>(() => diffDocs(source.baseline() ?? {}, source.draft() ?? {}));
+interface ContextParts {
+  filter: ComputedRef<ReturnType<typeof filterFields>>;
+  found: ReturnType<typeof useFormIssues>;
+  revealed: Ref<Set<string>>;
+}
 
+function formContext(source: SchemaFormSource, { filter, found, revealed }: ContextParts): SchemaFormContext {
+  const conflictKeys = computed(() => new Set(source.conflicts().map((c) => pathKeyOf(c.keyPath))));
   const isSecret = source.isSecret ?? isSecretConfigPath;
-
-  const context: SchemaFormContext = {
+  return {
     isVisible: (path) => filter.value.isVisible(path),
     filtering: () => filter.value.active,
     showAll: () => source.showAll?.() ?? false,
@@ -127,14 +123,29 @@ export function useSchemaForm(source: SchemaFormSource) {
       const base = source.baseline();
       return base ? { known: true, value: valueAt(base, path) } : { known: false, value: undefined };
     },
-    errorFor: (path) => (messages.value.get(pathKeyOf(path)) ?? []).join(" "),
-    hasProblemUnder: (path) => problemPrefixes.value.has(pathKeyOf(path)),
+    errorFor: (path) => (found.messages.value.get(pathKeyOf(path)) ?? []).join(" "),
+    hasProblemUnder: (path) => found.problemPrefixes.value.has(pathKeyOf(path)),
     conflictAt: (path) => conflictKeys.value.has(pathKeyOf(path)),
     isRevealed: (path) => revealed.value.has(pathKeyOf(path)),
     locked: () => source.locked(),
     isSecret: (path) => isSecret(path),
     idFor: (path) => fieldDomId(source.idPrefix, path),
   };
+}
+
+export function useSchemaForm(source: SchemaFormSource) {
+  const revealed = ref<Set<string>>(new Set());
+
+  const entries = computed(() =>
+    walkFields(source.props(), source.draft(), source.definitions(), [], {
+      entryLabel: source.entryLabel,
+    }),
+  );
+
+  const filter = computed(() => filterFields(entries.value, source.query()));
+  const found = useFormIssues(source, entries);
+  const changes = computed<DocChange[]>(() => diffDocs(source.baseline() ?? {}, source.draft() ?? {}));
+  const context = formContext(source, { filter, found, revealed });
   provide(SchemaFormKey, context);
 
   /** Open every section above a field, so it renders before it is focused. */
@@ -147,9 +158,9 @@ export function useSchemaForm(source: SchemaFormSource) {
   return {
     entries,
     filter,
-    problems,
-    issues,
-    generalErrors: computed(() => attached.value.general),
+    problems: found.problems,
+    issues: found.issues,
+    generalErrors: computed(() => found.attached.value.general),
     changes,
     context,
     reveal,

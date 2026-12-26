@@ -4,6 +4,9 @@ import * as breaker from "../circuitBreaker.js";
 import type { ServerConfig } from "../../../types/index.js";
 import { MS } from "@mcbot/schema/time.js";
 import { WRAPPER_TIMEOUTS_MS } from "./wrapperTimeouts.js";
+import { ApiError, BreakerOpenError, RateLimitedError } from "./apiErrors.js";
+
+export { ApiError, BreakerOpenError, RateLimitedError, wrapperErrorMessage } from "./apiErrors.js";
 
 // The JSON these helpers return is cast to the caller's T. Nothing here checks
 // the shape: `verifyWrapperContract` compares the wrapper's manifest against
@@ -36,64 +39,6 @@ export function wrapperAuthHeaders(cfg: ServerConfig): Record<string, string> {
   return cfg.apiKey ? { "x-api-key": cfg.apiKey } : {};
 }
 
-/**
- * Thrown by wrapperFetch when the circuit breaker for this server is open;
- * kept distinguishable from a real fetch failure only in that it never
- * touched the network, which is the whole point.
- */
-export class BreakerOpenError extends Error {
-  constructor(serverId: string) {
-    super(`circuit breaker open for ${serverId}; wrapper requests paused`);
-    this.name = "BreakerOpenError";
-  }
-}
-
-/**
- * A 429 means the wrapper answered and declined the request; it is
- * reachable and healthy, just rate-limiting. Treated as its own outcome
- * throughout so it never gets logged or counted as "unreachable", and never
- * trips the circuit breaker (below): the breaker exists for a wrapper that
- * cannot be reached at all, not for one enforcing its own budget correctly.
- */
-export class RateLimitedError extends Error {
-  readonly retryAfterMs: number | null;
-  constructor(route: string, retryAfterMs: number | null) {
-    super(`API ${route} → 429: rate limited${retryAfterMs !== null ? ` (retry after ${retryAfterMs}ms)` : ""}`);
-    this.name = "RateLimitedError";
-    this.retryAfterMs = retryAfterMs;
-  }
-}
-
-/** The wrapper's own explanation: the `error` field of a JSON body, else the raw text, capped. */
-export function wrapperErrorMessage(body: string, cap = 300): string {
-  try {
-    const parsed = JSON.parse(body) as { error?: unknown };
-    if (typeof parsed.error === "string") return parsed.error.slice(0, cap);
-  } catch {
-    /* not JSON */
-  }
-  return body.slice(0, cap);
-}
-
-/**
- * The wrapper answered with a non-OK status. The message keeps the
- * "API <route> → <status>: <body>" form for the log; the body is raw wrapper
- * output and must not reach a non-admin.
- */
-export class ApiError extends Error {
-  readonly status: number;
-  readonly route: string;
-  /** {@link wrapperErrorMessage} of the body. */
-  readonly wrapperMessage: string;
-  constructor(route: string, status: number, body: string) {
-    super(`API ${route} → ${status}: ${body}`);
-    this.name = "ApiError";
-    this.route = route;
-    this.status = status;
-    this.wrapperMessage = wrapperErrorMessage(body);
-  }
-}
-
 function parseRetryAfterMs(res: Response): number | null {
   const header = res.headers.get("retry-after");
   if (!header) return null;
@@ -119,6 +64,51 @@ export function requestLabel(method: string, route: string): string {
   return method === "GET" ? route : `${method} ${route}`;
 }
 
+function requestInit(
+  cfg: ServerConfig,
+  method: string,
+  options: WrapperFetchOptions,
+): RequestInit {
+  const headers: Record<string, string> = {
+    ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+    ...wrapperAuthHeaders(cfg),
+    ...options.headers,
+  };
+  return {
+    method,
+    headers,
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+  };
+}
+
+/**
+ * `fetch` with the wait bounded: for the whole exchange, or only until the
+ * response headers arrive.
+ */
+async function boundedFetch(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  headersTimeoutOnly: boolean | undefined,
+): Promise<Response> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (headersTimeoutOnly) {
+      const controller = new AbortController();
+      timer = setTimeout(
+        () => controller.abort(new DOMException("The operation timed out.", "TimeoutError")),
+        timeoutMs,
+      );
+      init.signal = controller.signal;
+    } else {
+      init.signal = AbortSignal.timeout(timeoutMs);
+    }
+    return await fetch(url, init);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * The one place a request leaves for the wrapper: it adds the API key, bounds
  * the wait, and keeps the circuit breaker's books.
@@ -140,37 +130,15 @@ export async function wrapperFetch(
     throw new BreakerOpenError(cfg.id);
   }
 
-  const headers: Record<string, string> = {
-    ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
-    ...wrapperAuthHeaders(cfg),
-    ...options.headers,
-  };
   const url = options.scope === "wrapper" ? wrapperUrl(cfg, route) : instanceUrl(cfg, route);
-  const init: RequestInit = {
-    method,
-    headers,
-    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-  };
+  const init = requestInit(cfg, method, options);
 
   let res: Response;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    if (options.headersTimeoutOnly) {
-      const controller = new AbortController();
-      timer = setTimeout(
-        () => controller.abort(new DOMException("The operation timed out.", "TimeoutError")),
-        timeoutMs,
-      );
-      init.signal = controller.signal;
-    } else {
-      init.signal = AbortSignal.timeout(timeoutMs);
-    }
-    res = await fetch(url, init);
+    res = await boundedFetch(url, init, timeoutMs, options.headersTimeoutOnly);
   } catch (err) {
     breaker.recordFailure(cfg.id);
     throw err;
-  } finally {
-    clearTimeout(timer);
   }
 
   if (res.status >= 500 && res.status !== 502) breaker.recordFailure(cfg.id);

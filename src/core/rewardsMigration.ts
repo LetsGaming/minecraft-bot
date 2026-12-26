@@ -76,13 +76,18 @@ function parseJson(text: string): { ok: true; value: unknown } | { ok: false; er
   }
 }
 
+/** A dry run before the first start reads the pool the start would create. */
+async function readSharedText(file: string, dryRun: boolean): Promise<string | null> {
+  return (await readText(file)) ?? (dryRun ? await readText(defaultsPath()) : null);
+}
+
 async function migrateShared(
   dryRun: boolean,
   files: MigrationFileResult[],
 ): Promise<RewardPool | null> {
   const file = sharedRewardsPath();
   const name = path.basename(file);
-  const text = (await readText(file)) ?? (dryRun ? await readText(defaultsPath()) : null);
+  const text = await readSharedText(file, dryRun);
   if (text === null) {
     files.push({ file: name, action: "skipped", detail: "there is no shared pool yet" });
     return null;
@@ -115,6 +120,29 @@ async function migrateShared(
   return next;
 }
 
+/** The result for a file that already holds exceptions. */
+function checkExceptionsFile(name: string, value: unknown): MigrationFileResult {
+  const { errors } = parseOverridePool(value);
+  return errors.length > 0
+    ? { file: name, action: "skipped", detail: `${errors.length} problem(s) in the file` }
+    : { file: name, action: "unchanged" };
+}
+
+/** The proof again, from what is on disk now. */
+async function writtenFileMatches(
+  file: string,
+  shared: RewardPool,
+  legacyPool: Parameters<typeof legacyResolve>[1],
+): Promise<boolean> {
+  const written = parseJson((await readText(file)) ?? "");
+  const reread = written.ok ? parseOverridePool(written.value) : null;
+  return (
+    reread !== null &&
+    reread.errors.length === 0 &&
+    samePool(resolvePool(shared, reread.pool).pool, legacyResolve(shared, legacyPool))
+  );
+}
+
 async function migrateOverride(
   file: string,
   shared: RewardPool,
@@ -125,12 +153,7 @@ async function migrateOverride(
   if (text === null) return { file: name, action: "skipped", detail: "the file is gone" };
   const json = parseJson(text);
   if (!json.ok) return { file: name, action: "skipped", detail: `not valid JSON (${json.error})` };
-  if (!isLegacyOverride(json.value)) {
-    const { errors } = parseOverridePool(json.value);
-    return errors.length > 0
-      ? { file: name, action: "skipped", detail: `${errors.length} problem(s) in the file` }
-      : { file: name, action: "unchanged" };
-  }
+  if (!isLegacyOverride(json.value)) return checkExceptionsFile(name, json.value);
 
   const legacy = parseRewardPool(json.value, "override");
   if (legacy.errors.length > 0) {
@@ -150,15 +173,7 @@ async function migrateOverride(
     return { file: name, action: "removed", followsShared: true, detail: "it was a copy of the shared rewards" };
   }
   await saveJson(file, patch, (d) => formatOverrideDocument(d as OverridePool));
-
-  // The proof again, from what is on disk now.
-  const written = parseJson((await readText(file)) ?? "");
-  const reread = written.ok ? parseOverridePool(written.value) : null;
-  const ok =
-    reread !== null &&
-    reread.errors.length === 0 &&
-    samePool(resolvePool(shared, reread.pool).pool, legacyResolve(shared, legacy.pool));
-  if (!ok) {
+  if (!(await writtenFileMatches(file, shared, legacy.pool))) {
     await fsPromises.writeFile(file, text);
     return { file: name, action: "failed", detail: "the written file did not match, the original was restored" };
   }

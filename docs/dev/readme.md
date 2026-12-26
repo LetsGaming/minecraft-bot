@@ -18,10 +18,26 @@ need to know it.
 | Running and writing tests | [testing.md](testing.md) |
 | Where to put a new command, watcher, or stat | [adding-features.md](adding-features.md) |
 | Why things are the way they are: the decision log | [decisions.md](decisions.md) |
+| Code size and resource numbers, and how to measure them again | [baseline.md](baseline.md) |
 | Research notes that are not decisions yet (missions: feasibility and reward balance) | [research/2026-11-19-missions.md](research/2026-11-19-missions.md) |
 | The cross-server chat relay: rules, design, amendments and file map | [cross-server-relay.md](cross-server-relay.md) |
 | How Discord replies look: builders, colours, errors, confirm rows, paging, mentions | [bot/replies.md](bot/replies.md) |
 | Dashboard frontend: tokens, density, components, routes, `t()`, the hex and literal checks | [web/frontend.md](web/frontend.md) |
+
+## From a symptom to the code
+
+| What you see | Look in |
+|---|---|
+| A slash command replies wrong | `src/bot/commands/<category>/<name>.ts`, or its folder |
+| An in-game `!command` | `src/bot/logWatcher/commands/` |
+| A message the bot posts by itself | `src/bot/logWatcher/watchers/` (`log/`, `monitors/`, `schedulers/`) |
+| A dashboard page looks or behaves wrong | `src/web/frontend/src/views/<Name>View.vue`, then the `use*.ts` composables it calls |
+| A dashboard page shows a wrong number or order | the route in `src/web/backend/routes/`, then the store or builder it calls in `src/core/utils/` |
+| A setting is not saved | the composable that saves, then the parser or merge in `src/schema/` |
+| Daily rewards | `src/core/utils/minecraft/claim*.ts` (claiming), `src/schema/reward*.ts` (pool and server exceptions) |
+
+Searching `src/` for the label on the screen (in `locales/en.ts`, then its key) is
+usually the fastest way in.
 
 ## Per workspace
 

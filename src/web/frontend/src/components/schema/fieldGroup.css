@@ -1,0 +1,23 @@
+/* The fieldset a list or map field renders as: frame, legend, key, help and error lines. */
+.group {
+  min-width: 0;
+  margin: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-surface);
+  scroll-margin-top: 112px;
+}
+.group.has-error { border-color: var(--danger); }
+.group legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  padding: 0 var(--space-2);
+  max-width: 100%;
+}
+.g-title { font-weight: 600; color: var(--text); }
+.g-key { font: 400 var(--text-xs) / 1.4 var(--font-mono); color: var(--text-dim); overflow-wrap: anywhere; }
+.g-help { margin: var(--space-1) var(--space-2) var(--space-2); color: var(--text-dim); font-size: var(--text-sm); max-width: 64ch; }
+.g-error { margin: var(--space-1) var(--space-2); color: var(--danger); font-size: var(--text-sm); }
+.g-empty { margin: var(--space-1) var(--space-2) var(--space-2); color: var(--text-dim); font-size: var(--text-sm); }

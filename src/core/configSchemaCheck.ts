@@ -108,36 +108,44 @@ export function formatInstancePath(instancePath: string): string {
   return instancePathSegments(instancePath).join(".");
 }
 
+const BOUND_KEYWORDS = new Set([
+  "minimum",
+  "exclusiveMinimum",
+  "maximum",
+  "exclusiveMaximum",
+]);
+
+/** What a property name is prefixed with: nothing at the root. */
+function propertyPrefix(where: string): string {
+  return where === "config root" ? "" : `${where}.`;
+}
+
 /** One Ajv error → the "  - path: message" line this project prints. */
 function formatError(err: ErrorObject): string {
   const where = formatInstancePath(err.instancePath);
+
+  if (BOUND_KEYWORDS.has(err.keyword)) {
+    const limit = (err.params as { limit: number }).limit;
+    const comparison = (err.params as { comparison: string }).comparison;
+    return `  - ${where}: must be ${comparison} ${limit}`;
+  }
 
   switch (err.keyword) {
     case "required": {
       const missing = (err.params as { missingProperty: string })
         .missingProperty;
-      const prefix = where === "config root" ? "" : `${where}.`;
-      return `  - ${prefix}${missing}: required`;
+      return `  - ${propertyPrefix(where)}${missing}: required`;
     }
     case "additionalProperties": {
       const extra = (err.params as { additionalProperty: string })
         .additionalProperty;
-      const prefix = where === "config root" ? "" : `${where}.`;
-      return `  - ${prefix}${extra}: unknown option (ignored)`;
+      return `  - ${propertyPrefix(where)}${extra}: unknown option (ignored)`;
     }
     case "type":
       return `  - ${where}: must be ${(err.params as { type: string }).type}`;
     case "enum": {
       const allowed = (err.params as { allowedValues: unknown[] }).allowedValues;
       return `  - ${where}: must be one of ${allowed.map((v) => JSON.stringify(v)).join(", ")}`;
-    }
-    case "minimum":
-    case "exclusiveMinimum":
-    case "maximum":
-    case "exclusiveMaximum": {
-      const limit = (err.params as { limit: number }).limit;
-      const comparison = (err.params as { comparison: string }).comparison;
-      return `  - ${where}: must be ${comparison} ${limit}`;
     }
     case "pattern":
       return `  - ${where}: must match ${(err.params as { pattern: string }).pattern}`;
@@ -158,17 +166,7 @@ export function checkAgainstSchema(candidate: unknown): SchemaCheckResult {
     return { errors: [], warnings: [], unavailable: true };
   }
 
-  // Strip tool-only keys before validating, rather than teaching the
-  // schema about them, `$schema` is written by the setup wizard for
-  // editor autocompletion and is not part of the config contract.
-  const subject =
-    typeof candidate === "object" && candidate !== null && !Array.isArray(candidate)
-      ? Object.fromEntries(
-          Object.entries(candidate as Record<string, unknown>).filter(
-            ([key]) => !TOOL_KEYS.has(key),
-          ),
-        )
-      : candidate;
+  const subject = withoutToolKeys(candidate);
 
   try {
     if (validate(subject)) {
@@ -189,7 +187,26 @@ export function checkAgainstSchema(candidate: unknown): SchemaCheckResult {
     };
   }
 
-  const all = validate.errors ?? [];
+  return { ...collectIssues(validate.errors ?? []), unavailable: false };
+}
+
+// Strip tool-only keys before validating, rather than teaching the
+// schema about them, `$schema` is written by the setup wizard for
+// editor autocompletion and is not part of the config contract.
+function withoutToolKeys(candidate: unknown): unknown {
+  return typeof candidate === "object" && candidate !== null && !Array.isArray(candidate)
+    ? Object.fromEntries(
+        Object.entries(candidate as Record<string, unknown>).filter(
+          ([key]) => !TOOL_KEYS.has(key),
+        ),
+      )
+    : candidate;
+}
+
+/** Ajv's raw errors as deduplicated blocking problems and warnings. */
+function collectIssues(
+  all: ErrorObject[],
+): Pick<SchemaCheckResult, "errors" | "warnings"> {
   const errors: SchemaIssue[] = [];
   const warnings: SchemaIssue[] = [];
   const seen = new Set<string>();
@@ -213,7 +230,7 @@ export function checkAgainstSchema(candidate: unknown): SchemaCheckResult {
     (issue.keyword === "additionalProperties" ? warnings : errors).push(issue);
   }
 
-  return { errors, warnings, unavailable: false };
+  return { errors, warnings };
 }
 
 function isUnion(err: ErrorObject): boolean {

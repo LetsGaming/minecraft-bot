@@ -40,95 +40,118 @@ interface Scan {
   foreign: number;
 }
 
+/** Where the line scanner stands. */
+interface ScanState extends Scan {
+  stack: string[];
+  comments: CommentBlock;
+  list: { key: string; items: string[]; start: number } | null;
+}
+
+function readListLine(state: ScanState, list: NonNullable<ScanState["list"]>, t: string): void {
+  if (t === ">") {
+    state.nodes.push({
+      path: [...state.stack, list.key],
+      key: list.key,
+      kind: "unknown",
+      value: list.items,
+      comments: state.comments.take(),
+      valueSpan: [list.start, list.start],
+      readOnly: true,
+    });
+    state.list = null;
+  } else if (t !== "") list.items.push(t);
+}
+
+/** Handles blank lines, comments, block braces and list openers. */
+function readStructure(state: ScanState, t: string, start: number): boolean {
+  const { stack, comments } = state;
+  if (t === "") {
+    comments.reset();
+    return true;
+  }
+  if (t.startsWith("#")) {
+    comments.addLine(t);
+    return true;
+  }
+  const open = BLOCK_OPEN.exec(t);
+  if (open) {
+    stack.push(unquote(open[1]!));
+    comments.reset();
+    return true;
+  }
+  if (t === "}") {
+    if (stack.length === 0) state.foreign++;
+    stack.pop();
+    comments.reset();
+    return true;
+  }
+  const listOpen = LIST_OPEN.exec(t);
+  if (listOpen) {
+    state.list = { key: unquote(listOpen[2]!), items: [], start };
+    return true;
+  }
+  return false;
+}
+
+/** The value of an entry by its type letter; read-only when it does not fit. */
+function typedValue(
+  type: string,
+  raw: string,
+): { kind: ConfigValueKind; value: unknown; readOnly: boolean } {
+  if (type === "B") {
+    const t = raw.trim();
+    return { kind: "boolean", value: t === "true", readOnly: t !== "true" && t !== "false" };
+  }
+  if (type === "I" || type === "D") {
+    const n = Number(raw.trim());
+    return { kind: "number", value: n, readOnly: raw.trim() === "" || !Number.isFinite(n) };
+  }
+  return { kind: "string", value: raw, readOnly: false };
+}
+
+function readEntry(state: ScanState, line: string, start: number): void {
+  const entry = ENTRY.exec(line.trim());
+  if (!entry) {
+    state.foreign++;
+    state.comments.reset();
+    return;
+  }
+  const type = entry[1]!;
+  const key = unquote(entry[2]!);
+  const raw = entry[3]!;
+  const lead = line.length - line.trimStart().length;
+  const valueStart = start + lead + type.length + 1 + entry[2]!.length + 1;
+  const { kind, value, readOnly } = typedValue(type, raw);
+
+  state.nodes.push({
+    path: [...state.stack, key],
+    key,
+    kind,
+    value,
+    comments: state.comments.take(),
+    valueSpan: [valueStart, valueStart + raw.length],
+    hint: type,
+    ...(type === "I" ? { integer: true } : {}),
+    ...(readOnly ? { readOnly: true } : {}),
+  });
+}
+
 function scan(text: string): Scan {
-  const nodes: ConfigNode[] = [];
-  const stack: string[] = [];
-  const comments = new CommentBlock();
-  let foreign = 0;
-  let list: { key: string; items: string[]; start: number } | null = null;
+  const state: ScanState = {
+    nodes: [],
+    foreign: 0,
+    stack: [],
+    comments: new CommentBlock(),
+    list: null,
+  };
 
   for (const { line, start } of scanLines(text)) {
     const t = line.trim();
-    if (list) {
-      if (t === ">") {
-        nodes.push({
-          path: [...stack, list.key],
-          key: list.key,
-          kind: "unknown",
-          value: list.items,
-          comments: comments.take(),
-          valueSpan: [list.start, list.start],
-          readOnly: true,
-        });
-        list = null;
-      } else if (t !== "") list.items.push(t);
-      continue;
-    }
-    if (t === "") {
-      comments.reset();
-      continue;
-    }
-    if (t.startsWith("#")) {
-      comments.addLine(t);
-      continue;
-    }
-    const open = BLOCK_OPEN.exec(t);
-    if (open) {
-      stack.push(unquote(open[1]!));
-      comments.reset();
-      continue;
-    }
-    if (t === "}") {
-      if (stack.length === 0) foreign++;
-      stack.pop();
-      comments.reset();
-      continue;
-    }
-    const listOpen = LIST_OPEN.exec(t);
-    if (listOpen) {
-      list = { key: unquote(listOpen[2]!), items: [], start };
-      continue;
-    }
-    const entry = ENTRY.exec(t);
-    if (!entry) {
-      foreign++;
-      comments.reset();
-      continue;
-    }
-    const type = entry[1]!;
-    const key = unquote(entry[2]!);
-    const raw = entry[3]!;
-    const lead = line.length - line.trimStart().length;
-    const valueStart = start + lead + type.length + 1 + entry[2]!.length + 1;
-
-    let kind: ConfigValueKind = "string";
-    let value: unknown = raw;
-    let readOnly = false;
-    if (type === "B") {
-      kind = "boolean";
-      value = raw.trim() === "true";
-      if (raw.trim() !== "true" && raw.trim() !== "false") readOnly = true;
-    } else if (type === "I" || type === "D") {
-      kind = "number";
-      const n = Number(raw.trim());
-      value = n;
-      if (raw.trim() === "" || !Number.isFinite(n)) readOnly = true;
-    }
-
-    nodes.push({
-      path: [...stack, key],
-      key,
-      kind,
-      value,
-      comments: comments.take(),
-      valueSpan: [valueStart, valueStart + raw.length],
-      hint: type,
-      ...(type === "I" ? { integer: true } : {}),
-      ...(readOnly ? { readOnly: true } : {}),
-    });
+    if (state.list) readListLine(state, state.list, t);
+    else if (!readStructure(state, t, start)) readEntry(state, line, start);
   }
-  if (list || stack.length > 0) foreign++;
-  return { nodes, foreign };
+  if (state.list || state.stack.length > 0) state.foreign++;
+  return { nodes: state.nodes, foreign: state.foreign };
 }
 
 export const forgeCfgFormat: ConfigFormat = {

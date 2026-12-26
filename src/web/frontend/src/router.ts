@@ -8,88 +8,46 @@ import {
   type RouterHistory,
 } from "vue-router";
 import { defineComponent } from "vue";
-import type { GrantableCapability } from "./api";
 import type { MessageKey } from "./i18n";
+import type { NavEntry, NavGroupId, ViewNav } from "./views/viewNav";
 import { confirmLeave } from "./composables/useUnsavedGuard";
 
-export type NavId =
-  | "overview"
-  | "analytics"
-  | "players"
-  | "console"
-  | "audit"
-  | "servers"
-  | "backups"
-  | "mods"
-  | "modconfig"
-  | "rewards"
-  | "upgrade"
-  | "prune"
-  | "config"
-  | "commands"
-  | "appearance"
-  | "guilds";
+export type { NavEntry, NavGate, ViewNav } from "./views/viewNav";
 
-export type NavGate = GrantableCapability | "sysadmin" | "guild";
+/** A view's id: the `id` of its `views/<Name>View.nav.ts` file. */
+export type NavId = string;
 
-export interface NavEntry {
-  id: NavId;
-  labelKey: MessageKey;
-  icon: string;
-  /** `sysadmin` covers the config surface (bot:config is never granted);
-   *  `guild` is the Discord side, which has nothing to do with host access. */
-  gate: NavGate;
-  /** The route carries the server as its first param. */
-  serverScoped: boolean;
-  path: string;
+/** A view found on disk: what its nav file declares, plus the file's base name. */
+export interface RegisteredView extends ViewNav {
+  /** `PruneView` for `views/PruneView.nav.ts`; the component is `views/PruneView.vue`. */
+  file: string;
 }
 
 export interface NavGroup {
-  id: "monitor" | "manage" | "admin";
+  id: NavGroupId;
   labelKey: MessageKey;
-  items: NavEntry[];
+  items: RegisteredView[];
 }
 
-export const NAV_GROUPS: readonly NavGroup[] = [
-  {
-    id: "monitor",
-    labelKey: "nav.group.monitor",
-    items: [
-      { id: "overview", labelKey: "nav.overview", icon: "pi pi-th-large", gate: "server:read", serverScoped: false, path: "/overview" },
-      { id: "analytics", labelKey: "nav.analytics", icon: "pi pi-chart-bar", gate: "server:read", serverScoped: true, path: "/analytics/:server?/:tab(server)?" },
-      { id: "players", labelKey: "nav.players", icon: "pi pi-users", gate: "server:read", serverScoped: true, path: "/players/:server?/:player?" },
-      { id: "console", labelKey: "nav.console", icon: "pi pi-desktop", gate: "server:read", serverScoped: true, path: "/console/:server?" },
-      { id: "audit", labelKey: "nav.audit", icon: "pi pi-history", gate: "audit:read", serverScoped: false, path: "/audit" },
-    ],
-  },
-  {
-    id: "manage",
-    labelKey: "nav.group.manage",
-    items: [
-      { id: "servers", labelKey: "nav.servers", icon: "pi pi-server", gate: "server:read", serverScoped: false, path: "/servers" },
-      { id: "backups", labelKey: "nav.backups", icon: "pi pi-database", gate: "server:read", serverScoped: true, path: "/backups/:server?" },
-      { id: "mods", labelKey: "nav.mods", icon: "pi pi-download", gate: "mods:read", serverScoped: true, path: "/mods/:server?" },
-      { id: "upgrade", labelKey: "nav.upgrade", icon: "pi pi-arrow-circle-up", gate: "server:update", serverScoped: true, path: "/upgrade/:server?" },
-      { id: "prune", labelKey: "nav.prune", icon: "pi pi-eraser", gate: "server:update", serverScoped: true, path: "/prune/:server?" },
-      { id: "modconfig", labelKey: "nav.modconfig", icon: "pi pi-sliders-h", gate: "config:read", serverScoped: true, path: "/modconfig/:server?/:fileId?" },
-      // Not server scoped: no server in the URL is the shared pool, which is
-      // a scope of its own rather than a server to fill in.
-      { id: "rewards", labelKey: "nav.rewards", icon: "pi pi-gift", gate: "config:read", serverScoped: false, path: "/rewards/:server?" },
-    ],
-  },
-  {
-    id: "admin",
-    labelKey: "nav.group.admin",
-    items: [
-      { id: "config", labelKey: "nav.config", icon: "pi pi-cog", gate: "sysadmin", serverScoped: false, path: "/config/:mode(raw)?" },
-      { id: "commands", labelKey: "nav.commands", icon: "pi pi-bolt", gate: "sysadmin", serverScoped: false, path: "/commands" },
-      { id: "appearance", labelKey: "nav.appearance", icon: "pi pi-palette", gate: "sysadmin", serverScoped: false, path: "/appearance" },
-      { id: "guilds", labelKey: "nav.guilds", icon: "pi pi-discord", gate: "guild", serverScoped: false, path: "/guilds/:guildId?" },
-    ],
-  },
+const GROUPS: ReadonlyArray<Pick<NavGroup, "id" | "labelKey">> = [
+  { id: "monitor", labelKey: "nav.group.monitor" },
+  { id: "manage", labelKey: "nav.group.manage" },
+  { id: "admin", labelKey: "nav.group.admin" },
 ];
 
-export const NAV_ENTRIES: readonly NavEntry[] = NAV_GROUPS.flatMap((g) => g.items);
+const NAV_FILES = import.meta.glob<{ default: ViewNav }>("./views/*.nav.ts", { eager: true });
+
+const VIEWS: RegisteredView[] = Object.entries(NAV_FILES).map(([path, mod]) => ({
+  ...mod.default,
+  file: path.slice("./views/".length, -".nav.ts".length),
+}));
+
+export const NAV_GROUPS: readonly NavGroup[] = GROUPS.map((group) => ({
+  ...group,
+  items: VIEWS.filter((view) => view.group === group.id).sort((x, y) => x.order - y.order),
+}));
+
+export const NAV_ENTRIES: readonly RegisteredView[] = NAV_GROUPS.flatMap((g) => g.items);
 
 declare module "vue-router" {
   interface RouteMeta {

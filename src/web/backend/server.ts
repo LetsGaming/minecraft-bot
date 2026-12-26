@@ -4,8 +4,9 @@
  *
  * This file is the ASSEMBLER: it owns instance creation, the auth boundary,
  * and registration order. The behavior lives in focused modules under
- * routes/, each declaring its own paths and the capability it needs. The
- * registered route table is `app.printRoutes()`.
+ * routes/, each declaring its scope, its paths and the capability it needs;
+ * routeModules.ts finds them, so a new module needs no edit here. The
+ * registered route table is `app.printRoutes()`, once the app is ready.
  *
  * The web process may import @mcbot/core and @mcbot/schema only (ESLint boundary): status
  * comes from the same ServerInstance layer the bot uses, config writes
@@ -29,32 +30,12 @@ import {
 } from "./auth/capabilities.js";
 import { registerRateLimiting } from "./rateLimit.js";
 import { registerAuthRoutes } from "./routes/auth.js";
-import { registerMonitoringRoutes } from "./routes/monitoring.js";
-import { registerConfigRoutes } from "./routes/config.js";
-import { registerServerRoutes } from "./routes/servers.js";
-import { registerConsoleRoutes } from "./routes/console.js";
-import { registerBackupRoutes } from "./routes/backups.js";
-import { registerModConfigRoutes } from "./routes/modConfigs.js";
-import { registerRewardsRoutes } from "./routes/rewards.js";
-import { registerModRoutes } from "./routes/mods.js";
-import { registerUpgradeRoutes } from "./routes/upgrades.js";
-import { registerPruneRoutes } from "./routes/prune.js";
-import { registerAnalyticsRoutes } from "./routes/analytics.js";
-import { registerPlayerRoutes } from "./routes/players.js";
-import { registerSetupRoutes } from "./routes/setup.js";
-import { registerGuildConfigRoutes } from "./routes/guildConfig.js";
+import { routeModules } from "./routeModules.js";
 import { registerProbeRoutes } from "./status/metrics.js";
 import { registerStaticFrontend } from "./static.js";
 import { registerCsrfGuard } from "./csrf.js";
 
-export function buildServer(): FastifyInstance {
-  const trustProxy = createTrustProxyFn(() => loadConfig().webui?.trustProxy);
-  const app = Fastify({ logger: false, trustProxy });
-  const warnIfProxyUntrusted = createProxyMisconfigurationWarning(trustProxy);
-  app.addHook("onRequest", async (req) => {
-    warnIfProxyUntrusted(req.raw.socket.remoteAddress, req.headers);
-  });
-
+function registerSecurityHeaders(app: FastifyInstance): void {
   // ── Security headers (SEC-01) ── registered first so they apply to every
   // response, including the OAuth surface and the static SPA. The CSP is
   // tuned for this app: PrimeVue injects inline styles (style-src
@@ -81,6 +62,49 @@ export function buildServer(): FastifyInstance {
     },
     frameguard: { action: "deny" },
   });
+}
+
+function registerHostApi(app: FastifyInstance): void {
+  // ── Host API ── server status/operations, host metrics, the full config,
+  // and the audit log. Everything here reaches the Minecraft host, so every
+  // route declares the capability it needs and the gate enforces it per
+  // request (RBAC-02). Sysadmins hold every capability implicitly, so this is
+  // a widening for delegation, not a change for the operator.
+  app.register(async (api) => {
+    // Registered before the routes: onRoute fires as each one registers, so a
+    // route with no declared capability throws here during buildServer()
+    // rather than serving unguarded (RBAC-03).
+    assertCapabilitiesDeclared(api);
+    // onRequest (not preHandler) so the auth gate fails closed BEFORE Fastify
+    // validates a route's body schema, an unauthenticated caller gets 401,
+    // never a 400 that would confirm the endpoint's body shape to a stranger.
+    // Routing has already happened at this point, so req.params is populated
+    // and a server-scoped rule can read it.
+    api.addHook("onRequest", capabilityGate);
+    for (const mod of await routeModules("host")) mod.register(api);
+  });
+}
+
+function registerGuildApi(app: FastifyInstance): void {
+  // ── Guild-manager API ── any logged-in Discord user; each route checks
+  // canManageGuild for the specific guild it touches. These never expose
+  // the Minecraft server, other guilds, or global settings.
+  app.register(async (api) => {
+    // onRequest for the same fail-closed reason as the sysadmin scope above.
+    api.addHook("onRequest", requireSession);
+    for (const mod of await routeModules("guild")) mod.register(api);
+  });
+}
+
+export function buildServer(): FastifyInstance {
+  const trustProxy = createTrustProxyFn(() => loadConfig().webui?.trustProxy);
+  const app = Fastify({ logger: false, trustProxy });
+  const warnIfProxyUntrusted = createProxyMisconfigurationWarning(trustProxy);
+  app.addHook("onRequest", async (req) => {
+    warnIfProxyUntrusted(req.raw.socket.remoteAddress, req.headers);
+  });
+
+  registerSecurityHeaders(app);
 
   // ── Required-config guard ── if a required secret (WEBUI_SESSION_SECRET /
   // WEBUI_CLIENT_SECRET) is missing, serve a clear setup page instead of
@@ -107,45 +131,8 @@ export function buildServer(): FastifyInstance {
   // ── Auth (the only routes outside the session gate) ──
   registerAuthRoutes(app);
 
-  // ── Host API ── server status/operations, host metrics, the full config,
-  // and the audit log. Everything here reaches the Minecraft host, so every
-  // route declares the capability it needs and the gate enforces it per
-  // request (RBAC-02). Sysadmins hold every capability implicitly, so this is
-  // a widening for delegation, not a change for the operator.
-  app.register(async (api) => {
-    // Registered before the routes: onRoute fires as each one registers, so a
-    // route with no declared capability throws here during buildServer()
-    // rather than serving unguarded (RBAC-03).
-    assertCapabilitiesDeclared(api);
-    // onRequest (not preHandler) so the auth gate fails closed BEFORE Fastify
-    // validates a route's body schema, an unauthenticated caller gets 401,
-    // never a 400 that would confirm the endpoint's body shape to a stranger.
-    // Routing has already happened at this point, so req.params is populated
-    // and a server-scoped rule can read it.
-    api.addHook("onRequest", capabilityGate);
-    registerMonitoringRoutes(api); // status + audit — read-only
-    registerConfigRoutes(api);     // full schema-driven config editing
-    registerServerRoutes(api);     // start/stop/restart/backup, log tail
-    registerConsoleRoutes(api);    // live console: SSE relay + command input
-    registerBackupRoutes(api);     // archive index, streamed download, restore
-    registerModConfigRoutes(api);  // mod config editor: index, read, write, revert
-    registerRewardsRoutes(api);    // daily rewards: shared pool + per-server overrides
-    registerUpgradeRoutes(api);    // Minecraft version upgrade: start and progress
-    registerPruneRoutes(api);      // chunk pruning: scan, map, delete
-    registerModRoutes(api);        // mods: installed list, mutations, Modrinth browse
-    registerAnalyticsRoutes(api);  // uptime, activity, command usage: bot history
-    registerPlayerRoutes(api);     // player audit: searchable list, per-player detail
-  });
-
-  // ── Guild-manager API ── any logged-in Discord user; each route checks
-  // canManageGuild for the specific guild it touches. These never expose
-  // the Minecraft server, other guilds, or global settings.
-  app.register(async (api) => {
-    // onRequest for the same fail-closed reason as the sysadmin scope above.
-    api.addHook("onRequest", requireSession);
-    registerSetupRoutes(api);       // channels/roles + the caller's guilds
-    registerGuildConfigRoutes(api); // read/write one guild's config block
-  });
+  registerHostApi(app);
+  registerGuildApi(app);
 
   // ── Unauthenticated probes ──
   registerProbeRoutes(app);

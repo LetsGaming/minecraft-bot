@@ -11,8 +11,9 @@ Started with `npm start` → `src/bot/dist/index.js`.
 
 ```
 src/bot/
-├── index.ts              Entry: client, command loading/registration,
-│                         interaction dispatch, rate limiting, heartbeat
+├── index.ts              Entry: client, config reload, heartbeat, shutdown
+├── slashCommands.ts      Loading and registering the slash commands
+├── interactionRouter.ts  Dispatch of every interaction, autocomplete, rate limiting
 ├── commands/             Slash commands, one file per command
 │   ├── middleware.ts     withErrorHandling(), requireServerAdmin()
 │   └── <category>/<name>.ts   exports `data` (builder) and `execute`
@@ -22,7 +23,11 @@ src/bot/
 │   ├── logWatcher.ts     The in-game command registry and the ILogWatcher type
 │   ├── RemoteLogWatcher.ts   SSE stream from the API wrapper; the only watcher
 │   ├── defineCommand.ts  Declarative framework for in-game !commands
-│   ├── initMinecraftCommands.ts   Wires watchers + schedulers per server
+│   ├── initMinecraftCommands.ts   Runs the features per server and at startup
+│   ├── serverWiring.ts            One server's log watcher and what the features start for it
+│   ├── reconcile.ts               Applies a reloaded config: servers added, removed, changed
+│   ├── ingameCommands.ts          Loading the in-game !commands
+│   ├── features.ts                Finds the *.feature.ts files under watchers/
 │   ├── commands/<category>/<name>.ts   In-game !commands, same categories
 │   │                     as commands/ above; /seed is info/, so !seed is too
 │   └── watchers/

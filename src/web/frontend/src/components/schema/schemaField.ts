@@ -8,6 +8,8 @@
  * allows it and fall back to raw JSON only as a genuine last resort.
  */
 
+export { humanizeKey, isReferenceField, referenceKind, type RefKind } from "./fieldNames";
+
 export interface JsonSchemaNode {
   type?: string | string[];
   enum?: unknown[];
@@ -67,6 +69,19 @@ function firstType(node: JsonSchemaNode): string | undefined {
   return node.type.find((t) => t !== "null") ?? node.type[0];
 }
 
+/** The array branch and the single-value branch of a two-way union, in either order. */
+function oneOrMany(a: JsonSchemaNode, b: JsonSchemaNode): { arr: JsonSchemaNode; single: JsonSchemaNode } | null {
+  if (firstType(a) === "array") return { arr: a, single: b };
+  return firstType(b) === "array" ? { arr: b, single: a } : null;
+}
+
+/** Whether an array's item is the same shape as the single branch, so the union is one list. */
+function sameShape(arr: JsonSchemaNode, single: JsonSchemaNode, defs: Definitions): boolean {
+  const item = derefNode(arr.items, defs);
+  const itemT = firstType(item);
+  return itemT === firstType(single) || itemT === "object" || Boolean(item.enum);
+}
+
 /**
  * Collapse an "X or X[]" union (anyOf/oneOf with a single-value branch and a
  * matching array branch, in either order) into a plain array-of-X node, so the
@@ -76,48 +91,49 @@ function firstType(node: JsonSchemaNode): string | undefined {
 export function normalizeNode(node: unknown, defs: Definitions): JsonSchemaNode {
   const n = derefNode(node, defs);
   const union = n.anyOf ?? n.oneOf;
-  if (Array.isArray(union) && union.length === 2) {
-    const a = derefNode(union[0], defs);
-    const b = derefNode(union[1], defs);
-    const arr = firstType(a) === "array" ? a : firstType(b) === "array" ? b : null;
-    const single = arr === a ? b : arr === b ? a : null;
-    if (arr && single) {
-      const item = derefNode(arr.items, defs);
-      const itemT = firstType(item);
-      // Collapse when the array's item is the same shape as the single branch.
-      if (itemT === firstType(single) || itemT === "object" || item.enum) {
-        return { type: "array", items: arr.items, description: n.description };
-      }
-    }
-  }
-  return n;
+  if (!Array.isArray(union) || union.length !== 2) return n;
+  const branches = oneOrMany(derefNode(union[0], defs), derefNode(union[1], defs));
+  if (!branches || !sameShape(branches.arr, branches.single, defs)) return n;
+  return { type: "array", items: branches.arr.items, description: n.description };
 }
 
 function isSchemaObject(v: unknown): boolean {
   return typeof v === "object" && v !== null;
 }
 
+function objectKind(n: JsonSchemaNode): FieldKind {
+  if (n.properties) return "object";
+  return isSchemaObject(n.additionalProperties) ? "map" : "json";
+}
+
+const ITEM_KINDS: Partial<Record<string, FieldKind>> = {
+  string: "chips",
+  number: "numberList",
+  integer: "numberList",
+  object: "array",
+};
+
+function arrayKind(n: JsonSchemaNode, defs: Definitions): FieldKind {
+  const items = derefNode(n.items, defs);
+  if ((items.enum?.length ?? 0) > 0) return "multiselect";
+  return ITEM_KINDS[firstType(items) ?? ""] ?? "json";
+}
+
+const SCALAR_KINDS: Partial<Record<string, FieldKind>> = {
+  boolean: "boolean",
+  string: "string",
+  number: "number",
+  integer: "number",
+};
+
 /** Which control to render for a schema node (refs + unions resolved). */
 export function classifyField(node: JsonSchemaNode, defs: Definitions): FieldKind {
   const n = normalizeNode(node, defs);
   if ((n.enum?.length ?? 0) > 0) return "enum";
   const type = firstType(n);
-  if (type === "boolean") return "boolean";
-  if (type === "string") return "string";
-  if (type === "number" || type === "integer") return "number";
-  if (type === "object" && n.properties) return "object";
-  if (type === "object" && !n.properties && isSchemaObject(n.additionalProperties)) {
-    return "map";
-  }
-  if (type === "array") {
-    const items = derefNode(n.items, defs);
-    if ((items.enum?.length ?? 0) > 0) return "multiselect";
-    const it = firstType(items);
-    if (it === "string") return "chips";
-    if (it === "number" || it === "integer") return "numberList";
-    if (it === "object") return "array";
-  }
-  return "json";
+  if (type === "object") return objectKind(n);
+  if (type === "array") return arrayKind(n, defs);
+  return SCALAR_KINDS[type ?? ""] ?? "json";
 }
 
 /** Options for a fixed-enum array field's multiselect. */
@@ -143,46 +159,6 @@ export function arrayItemSchema(
   defs: Definitions,
 ): JsonSchemaNode {
   return derefNode(normalizeNode(node, defs).items, defs);
-}
-
-/** Kinds of entity a field references by ID (rendered as a named dropdown). */
-export type RefKind = "server" | "channel" | "role";
-
-/**
- * Whether a field holds an ID reference to a known entity, by field name — so
- * it can render a name dropdown instead of a raw-ID text box. Names are
- * consistent in the schema: `*channelId` → channel, `*Role` (mentionRole,
- * linkedRole) → role, `server` / `defaultServer` / `allowedServers` (all
- * ServerScope) → server. Fields that mix IDs (e.g. adminUsers = users AND
- * roles) intentionally don't match and stay free-form.
- */
-export function referenceKind(name: string): RefKind | null {
-  const n = name.toLowerCase();
-  if (/channelid$/.test(n)) return "channel";
-  if (/role$/.test(n)) return "role";
-  if (n === "server" || n === "defaultserver" || n === "allowedservers") {
-    return "server";
-  }
-  return null;
-}
-
-/**
- * Whether a field should actually render as a reference dropdown, combining
- * the name-based signal above with the field's real schema kind.
- *
- * `referenceKind` matches by name alone, but a `Record<string, X>` map entry
- * (MapEntry.vue) passes its own key down as `name` — so a server literally
- * named "server" has an entry whose name is "server", identical to the
- * `ServerScope` field the heuristic exists for. Without this guard, that
- * entry's object value (apiUrl/apiKey/…) would be hijacked into a scalar
- * Select, and picking an option there would overwrite the whole `servers` map
- * with `{ [id]: id }`. A genuine reference field is always scalar-shaped
- * (`string` or `chips`, from the `ServerScope = string | string[]` union or a
- * plain `*ChannelId`/`*Role` string) — never `object`/`map`/`array`.
- */
-export function isReferenceField(name: string, kind: FieldKind): RefKind | null {
-  if (kind !== "string" && kind !== "chips") return null;
-  return referenceKind(name);
 }
 
 // ── Section state (P1: collapse-by-default section headers) ─────────────────
@@ -242,24 +218,6 @@ export function sectionState(
     chip = isPlainRecord(value) && Object.keys(value).length > 0 ? "configured" : "unset";
   }
   return { chip, isNew, hasEnabled };
-}
-
-const ACRONYMS: Record<string, string> = {
-  api: "API", dm: "DM", http: "HTTP", https: "HTTPS", id: "ID", ids: "IDs", ip: "IP",
-  json: "JSON", mc: "MC", ms: "ms", rcon: "RCON", tps: "TPS", ui: "UI", url: "URL",
-};
-
-/** Turn a schema key into a label: `hostAlerts` → `Host alerts`, `apiUrl` → `API URL`. */
-export function humanizeKey(key: string): string {
-  const words = key
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ")
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .map((word) => ACRONYMS[word] ?? word)
-    .join(" ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /**

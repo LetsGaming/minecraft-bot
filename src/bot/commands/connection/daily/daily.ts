@@ -85,25 +85,35 @@ async function respond(
       );
       return;
     case "queued":
-      await interaction.editReply({
-        embeds: [
-          buildQueuedEmbed({
-            ...outcome,
-            ...withNote,
-            server: serverId,
-            ...(outcome.partial
-              ? {
-                  notice: t(outcome.lostStreak > 1 ? "daily.partlyQueuedLost" : "daily.partlyQueued", {
-                    server: serverId,
-                  }),
-                }
-              : {}),
-          }),
-        ],
-      });
+      await replyQueued(interaction, serverId, outcome, withNote);
       return;
     case "claimed":
       await interaction.editReply({ embeds: [buildClaimEmbed({ ...outcome, ...withNote })] });
       return;
   }
+}
+
+/** Publicly confirms a reward that waits for the player's next join. */
+async function replyQueued(
+  interaction: ChatInputCommandInteraction,
+  serverId: string,
+  outcome: Extract<ClaimOutcome, { kind: "queued" }>,
+  withNote: { note?: string },
+): Promise<void> {
+  await interaction.editReply({
+    embeds: [
+      buildQueuedEmbed({
+        ...outcome,
+        ...withNote,
+        server: serverId,
+        ...(outcome.partial
+          ? {
+              notice: t(outcome.lostStreak > 1 ? "daily.partlyQueuedLost" : "daily.partlyQueued", {
+                server: serverId,
+              }),
+            }
+          : {}),
+      }),
+    ],
+  });
 }

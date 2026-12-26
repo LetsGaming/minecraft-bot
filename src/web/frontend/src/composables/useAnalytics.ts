@@ -1,4 +1,4 @@
-import { ref } from "vue";
+import { ref, type Ref } from "vue";
 import type {
   AnalyticsCaps,
   ActivityHour,
@@ -101,45 +101,71 @@ function sectionFailure(err: unknown): SectionFailure {
   return { error: errorMessage(err), kind: loadFailure(err) };
 }
 
-export function useAnalytics() {
+function useSectionState() {
   const uptime = ref<UptimeStats | null>(null);
   const activity = ref<ActivityHour[]>([]);
   const activityRangeHours = ref<number | null>(null);
   const busiest = ref<BusyHour[]>([]);
   const commands = ref<CommandUsageRow[]>([]);
   const commandsRangeHours = ref<number | null>(null);
-  const board = ref<LeaderboardEntry[]>([]);
-  const boardTitle = ref("");
-  const boardRangeHours = ref<number | null>(null);
-  const boardBaselineAt = ref<number | null>(null);
-  const boardHistoryShort = ref(false);
-  const availableStats = ref<StatOption[]>([]);
   const caps = ref<AnalyticsCaps | null>(null);
-  /**
-   * Its own error, because the leaderboard is the only panel here that goes
-   * through the wrapper (the world folder is where stats live). It failing
-   * says nothing about uptime, sessions or command usage, so it must not
-   * blank them.
-   */
-  const boardError = ref("");
-  const boardFailure = ref<LoadFailure | null>(null);
-  const boardLoading = ref(false);
   const loading = ref(false);
   /** False until the first load has answered, success or failure. */
   const loaded = ref(false);
   const error = ref("");
   const failure = ref<LoadFailure | null>(null);
   const usageFailure = ref<SectionFailure | null>(null);
+  return {
+    uptime, activity, activityRangeHours, busiest, commands, commandsRangeHours, caps,
+    loading, loaded, error, failure, usageFailure,
+  };
+}
 
-  /**
-   * Server history and command usage load independently.
-   *
-   * Command usage is global and server history is per server, so one failing
-   * must not blank the other: a server that has never been polled still has
-   * meaningful command numbers, and vice versa.
-   */
+type SectionRefs = ReturnType<typeof useSectionState>;
+
+function adoptHistory(refs: SectionRefs, server: PromiseSettledResult<ServerAnalyticsResponse>): void {
+  const { uptime, activity, activityRangeHours, busiest, caps, error, failure } = refs;
+  if (server.status === "fulfilled") {
+    uptime.value = server.value.uptime;
+    activity.value = server.value.activity.hours;
+    activityRangeHours.value = server.value.activity.rangeHours;
+    busiest.value = server.value.activity.busiest;
+    caps.value = server.value.caps;
+  } else {
+    uptime.value = null;
+    activity.value = [];
+    activityRangeHours.value = null;
+    busiest.value = [];
+    error.value = errorMessage(server.reason);
+    failure.value = loadFailure(server.reason);
+  }
+}
+
+function adoptUsage(refs: SectionRefs, usage: PromiseSettledResult<CommandUsageResponse>): void {
+  const { commands, commandsRangeHours, caps, usageFailure } = refs;
+  if (usage.status === "fulfilled") {
+    commands.value = usage.value.commands;
+    commandsRangeHours.value = usage.value.rangeHours;
+    caps.value ??= usage.value.caps;
+    usageFailure.value = null;
+  } else {
+    commands.value = [];
+    commandsRangeHours.value = null;
+    usageFailure.value = sectionFailure(usage.reason);
+  }
+}
+
+/**
+ * Server history and command usage load independently.
+ *
+ * Command usage is global and server history is per server, so one failing
+ * must not blank the other: a server that has never been polled still has
+ * meaningful command numbers, and vice versa.
+ */
+function useSections() {
+  const refs = useSectionState();
+  const { loading, loaded, error, failure, caps } = refs;
   const loads = latest();
-  const boardLoads = latest();
 
   async function load(serverId: string, hours: number): Promise<void> {
     const isCurrent = loads.begin();
@@ -154,35 +180,50 @@ export function useAnalytics() {
     ]);
     if (!isCurrent()) return;
 
-    if (server.status === "fulfilled") {
-      uptime.value = server.value.uptime;
-      activity.value = server.value.activity.hours;
-      activityRangeHours.value = server.value.activity.rangeHours;
-      busiest.value = server.value.activity.busiest;
-      caps.value = server.value.caps;
-    } else {
-      uptime.value = null;
-      activity.value = [];
-      activityRangeHours.value = null;
-      busiest.value = [];
-      error.value = errorMessage(server.reason);
-      failure.value = loadFailure(server.reason);
-    }
-
-    if (usage.status === "fulfilled") {
-      commands.value = usage.value.commands;
-      commandsRangeHours.value = usage.value.rangeHours;
-      caps.value ??= usage.value.caps;
-      usageFailure.value = null;
-    } else {
-      commands.value = [];
-      commandsRangeHours.value = null;
-      usageFailure.value = sectionFailure(usage.reason);
-    }
-
+    adoptHistory(refs, server);
+    adoptUsage(refs, usage);
     loading.value = false;
     loaded.value = true;
   }
+
+  return { ...refs, load };
+}
+
+function useBoardState() {
+  const board = ref<LeaderboardEntry[]>([]);
+  const boardTitle = ref("");
+  const boardRangeHours = ref<number | null>(null);
+  const boardBaselineAt = ref<number | null>(null);
+  const boardHistoryShort = ref(false);
+  const availableStats = ref<StatOption[]>([]);
+  /**
+   * Its own error, because the leaderboard is the only panel here that goes
+   * through the wrapper (the world folder is where stats live). It failing
+   * says nothing about uptime, sessions or command usage, so it must not
+   * blank them.
+   */
+  const boardError = ref("");
+  const boardFailure = ref<LoadFailure | null>(null);
+  const boardLoading = ref(false);
+  return {
+    board, boardTitle, boardRangeHours, boardBaselineAt, boardHistoryShort,
+    availableStats, boardError, boardFailure, boardLoading,
+  };
+}
+
+function adoptBoard(refs: ReturnType<typeof useBoardState>, res: LeaderboardResponse): void {
+  refs.board.value = res.entries;
+  refs.boardTitle.value = res.title;
+  refs.boardRangeHours.value = res.rangeHours;
+  refs.boardBaselineAt.value = res.baselineAt;
+  refs.boardHistoryShort.value = res.historyShorterThanRange;
+  refs.availableStats.value = res.available;
+}
+
+function useBoard(caps: Ref<AnalyticsCaps | null>) {
+  const refs = useBoardState();
+  const { board, boardError, boardFailure, boardLoading } = refs;
+  const boardLoads = latest();
 
   /** Load one stat board. Separate from `load` because the picker re-runs it. */
   async function loadBoard(serverId: string, stat: string, hours: number): Promise<void> {
@@ -195,12 +236,7 @@ export function useAnalytics() {
         `/api/servers/${encodeURIComponent(serverId)}/analytics/leaderboard?stat=${encodeURIComponent(stat)}&hours=${hours}`,
       );
       if (!isCurrent()) return;
-      board.value = res.entries;
-      boardTitle.value = res.title;
-      boardRangeHours.value = res.rangeHours;
-      boardBaselineAt.value = res.baselineAt;
-      boardHistoryShort.value = res.historyShorterThanRange;
-      availableStats.value = res.available;
+      adoptBoard(refs, res);
       caps.value = res.caps;
     } catch (err) {
       if (!isCurrent()) return;
@@ -212,10 +248,10 @@ export function useAnalytics() {
     }
   }
 
-  return {
-    uptime, activity, activityRangeHours, busiest, commands, commandsRangeHours,
-    board, boardTitle, boardRangeHours, boardBaselineAt, boardHistoryShort,
-    availableStats, caps, boardError, boardFailure, boardLoading,
-    loading, loaded, error, failure, usageFailure, load, loadBoard,
-  };
+  return { ...refs, loadBoard };
+}
+
+export function useAnalytics() {
+  const sections = useSections();
+  return { ...sections, ...useBoard(sections.caps) };
 }

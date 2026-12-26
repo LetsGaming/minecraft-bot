@@ -11,6 +11,7 @@ import { resolveServer } from "../../utils/guild/guildRouter.js";
 import { createSuccessEmbed } from "../../utils/embeds/embedUtils.js";
 import { auditAdminAction } from "../shared/audit.js";
 import { playerConsoleCommand, requireMcName } from "../shared/mcName.js";
+import { playerOption, serverOption } from "../shared/options.js";
 import {
   sanitizeReason,
   MAX_REASON_LENGTH,
@@ -24,22 +25,14 @@ import {
 export const data = new SlashCommandBuilder()
   .setName("kick")
   .setDescription("Kick a player from the server | Admin only")
-  .addStringOption((o) =>
-    o
-      .setName("player")
-      .setDescription("Minecraft username")
-      .setRequired(true)
-      .setAutocomplete(true),
-  )
+  .addStringOption(playerOption("Minecraft username"))
   .addStringOption((o) =>
     o
       .setName("reason")
       .setDescription("Shown to the player and written to the audit log")
       .setMaxLength(MAX_REASON_LENGTH),
   )
-  .addStringOption((o) =>
-    o.setName("server").setDescription("Server instance").setAutocomplete(true),
-  );
+  .addStringOption(serverOption);
 
 export const execute = withErrorHandling(
   requireServerAdmin(async (interaction) => {

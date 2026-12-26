@@ -23,11 +23,8 @@ import {
   getHealth,
   getList,
   getTps,
-  pingServer,
   sendCommandOutcome,
-  tailLog,
 } from "./serverAccess.js";
-import { parseVersionName } from "../minecraft/versionName.js";
 import type {
   ServerConfig,
   PlayerCoords,
@@ -35,94 +32,30 @@ import type {
   TpsResult,
 } from "../../types/index.js";
 import { errMsg } from "../error.js";
-import { ConsoleArgumentError, consoleCommand } from "../minecraft/serverMessages.js";
 import {
   queryFail,
   queryOk,
-  type QueryFailure,
   type QueryResult,
 } from "./queryResult.js";
+import { retryOnce } from "./retryOnce.js";
 import {
-  SEED_BODY,
-  entityDataPattern,
-  isSignedInt64,
-  newestServerMatch,
-} from "../minecraft/consoleResponse.js";
-
-// ── ServerInstance ──
+  parseCoords,
+  parseDeathLocation,
+  parseDimension,
+  queryEntity,
+} from "./consoleQuery.js";
+import { SeedCache, VersionCache } from "./serverFactCaches.js";
 
 const RETRY_DELAY_MS = MS.second / 2;
 
-/**
- * Run `fn`; if it throws, or returns a value `accept` turns down, wait and
- * run it once more. The second attempt's outcome stands, thrown or returned.
- */
-async function retryOnce<T>(
-  fn: () => Promise<T>,
-  delayMs: number,
-  accept: (value: T) => boolean = () => true,
-): Promise<T> {
-  try {
-    const first = await fn();
-    if (accept(first)) return first;
-  } catch {
-    /* retried below */
-  }
-  await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-  return fn();
-}
-
-const SEED_PATTERN = /Seed:\s*\[(-?\d+)\]/;
-const SEED_MISS_TTL_MS = MS.minute;
-const VERSION_TTL_MS = 10 * MS.minute;
-const VERSION_MISS_TTL_MS = MS.minute;
-const LOG_POLL_ATTEMPTS = 3;
-const LOG_POLL_INTERVAL_MS = 300;
-const LOG_TAIL_LINES = 10;
-const COORDS_PATTERN = /\[([\d.+-]+)d,\s*([\d.+-]+)d,\s*([\d.+-]+)d\]/;
-
-function parseSeed(text: string): string | null {
-  const seed = text.match(SEED_PATTERN)?.[1];
-  return seed && isSignedInt64(seed) ? seed : null;
-}
-
-function parseCoords(text: string): PlayerCoords | null {
-  const m = text.match(COORDS_PATTERN);
-  return m ? { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) } : null;
-}
-
-function parseDimension(text: string): string | null {
-  return text.match(/"minecraft:([^"]+)"/)?.[1] ?? null;
-}
-
-function parseDeathLocation(
-  text: string,
-): (PlayerCoords & { dimension: string }) | null {
-  const pos = text.match(/\[I;\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)\]/);
-  if (!pos) return null;
-  const dim = text.match(/dimension:\s*"([^"]+)"/);
-  return {
-    x: Number(pos[1]),
-    y: Number(pos[2]),
-    z: Number(pos[3]),
-    dimension: (dim?.[1] ?? "minecraft:overworld").replace(/^minecraft:/, ""),
-  };
-}
-
-/** Why a console reply held no usable value. */
-function classifyReply(output: string): QueryFailure {
-  if (/No entity was found/i.test(output)) return "player-offline";
-  if (/Found no elements matching/i.test(output)) return "no-data";
-  return "unreadable";
-}
+// ── ServerInstance ──
 
 export class ServerInstance {
   readonly config: ServerConfig;
   readonly id: string;
 
-  private _seedCache: string | null = null;
-  private _seedMiss: { reason: QueryFailure; until: number } | null = null;
-  private _versionCache: { value: string | null; until: number } | null = null;
+  private readonly seed = new SeedCache();
+  private readonly version = new VersionCache();
 
   /**
    * Setup-suite capabilities, probed at startup and re-probed on config
@@ -233,85 +166,12 @@ export class ServerInstance {
    * a minute so a server that cannot answer is not asked on every command.
    */
   async getSeed(): Promise<QueryResult<string>> {
-    if (this._seedCache) return queryOk(this._seedCache);
-    if (this._seedMiss && Date.now() < this._seedMiss.until) {
-      return queryFail(this._seedMiss.reason);
-    }
-    const result = await this.queryConsole(
-      "seed",
-      parseSeed,
-      SEED_BODY,
-      (m) => m[0],
-    );
-    if (result.ok) {
-      this._seedCache = result.value;
-      this._seedMiss = null;
-    } else {
-      this._seedMiss = {
-        reason: result.reason,
-        until: Date.now() + SEED_MISS_TTL_MS,
-      };
-    }
-    return result;
-  }
-
-  /**
-   * Run a console command and parse its answer.
-   *
-   * An RCON reply is authoritative and parsed as is. A command sent with no
-   * reply channel only leaves its answer in the server log, so the log is
-   * polled, accepting only lines the server itself emitted (see
-   * consoleResponse.ts). A command that did not reach the server fails at
-   * once: there is nothing to wait for.
-   */
-  private async queryConsole<T>(
-    command: string,
-    parse: (text: string) => T | null,
-    logBody: RegExp,
-    extract: (match: RegExpExecArray) => string,
-  ): Promise<QueryResult<T>> {
-    const outcome = await this.send(command);
-    if (outcome.kind === "unreachable") return queryFail("unreachable");
-    if (outcome.kind === "delivered") {
-      const value = parse(outcome.output);
-      return value !== null
-        ? queryOk(value)
-        : queryFail(classifyReply(outcome.output));
-    }
-
-    for (let i = 0; i < LOG_POLL_ATTEMPTS; i++) {
-      await new Promise<void>((resolve) =>
-        setTimeout(resolve, LOG_POLL_INTERVAL_MS),
-      );
-      let tail: string;
-      try {
-        tail = await tailLog(this.config, LOG_TAIL_LINES);
-      } catch (err) {
-        log.debug(this.id, `log read failed: ${errMsg(err)}`);
-        return queryFail("unreachable");
-      }
-      const match = newestServerMatch(tail, logBody);
-      const value = match ? parse(extract(match)) : null;
-      if (value !== null) return queryOk(value);
-    }
-    return queryFail("unreadable");
+    return this.seed.get(this);
   }
 
   /** The Minecraft version from a status ping, or null when it cannot be read. */
   async getMinecraftVersion(): Promise<string | null> {
-    if (this._versionCache && Date.now() < this._versionCache.until) {
-      return this._versionCache.value;
-    }
-    const ping = await pingServer(this.config);
-    const value =
-      ping?.kind === "status"
-        ? parseVersionName(ping.result.version).minecraftVersion
-        : null;
-    this._versionCache = {
-      value,
-      until: Date.now() + (value ? VERSION_TTL_MS : VERSION_MISS_TTL_MS),
-    };
-    return value;
+    return this.version.get(this.config);
   }
 
   /** The raw entity data for one NBT path of an online player. */
@@ -319,36 +179,16 @@ export class ServerInstance {
     player: string,
     nbtPath: string,
   ): Promise<QueryResult<string>> {
-    return this.queryEntity(player, nbtPath, (text) => text);
-  }
-
-  private queryEntity<T>(
-    player: string,
-    nbtPath: string,
-    parse: (text: string) => T | null,
-  ): Promise<QueryResult<T>> {
-    let command: string;
-    try {
-      command = consoleCommand("/data", { text: "get entity" }, { player }, { text: nbtPath });
-    } catch (err) {
-      if (err instanceof ConsoleArgumentError) return Promise.resolve(queryFail("player-offline"));
-      throw err;
-    }
-    return this.queryConsole(
-      command,
-      parse,
-      entityDataPattern(player),
-      (m) => m[1] ?? "",
-    );
+    return queryEntity(this, player, nbtPath, (text) => text);
   }
 
   async getPlayerCoords(player: string): Promise<QueryResult<PlayerCoords>> {
-    return this.queryEntity(player, "Pos", parseCoords);
+    return queryEntity(this, player, "Pos", parseCoords);
   }
 
   /** The dimension the player is in, e.g. `overworld`, `the_nether`. */
   async getPlayerDimension(player: string): Promise<QueryResult<string>> {
-    return this.queryEntity(player, "Dimension", parseDimension);
+    return queryEntity(this, player, "Dimension", parseDimension);
   }
 
   /**
@@ -359,7 +199,7 @@ export class ServerInstance {
   async getLastDeathLocation(
     player: string,
   ): Promise<QueryResult<PlayerCoords & { dimension: string }>> {
-    return this.queryEntity(player, "LastDeathLocation", parseDeathLocation);
+    return queryEntity(this, player, "LastDeathLocation", parseDeathLocation);
   }
 
   /**

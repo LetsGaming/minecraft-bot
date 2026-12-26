@@ -5,6 +5,7 @@ import { resolveServer } from "../../utils/guild/guildRouter.js";
 import { getLinkedAccount } from "@mcbot/core/utils/stores/linkStore.js";
 import { buildChunkbaseUrl } from "@mcbot/core/utils/minecraft/chunkbaseUrl.js";
 import { withErrorHandling } from "../middleware.js";
+import { serverOption } from "../shared/options.js";
 import { queryFailureText } from "../../logWatcher/queryMessages.js";
 
 import { t } from "@mcbot/core/utils/i18n.js";
@@ -21,9 +22,7 @@ export const data = new SlashCommandBuilder()
         { name: "End", value: "end" },
       ),
   )
-  .addStringOption((o) =>
-    o.setName("server").setDescription("Server instance").setAutocomplete(true),
-  );
+  .addStringOption(serverOption);
 
 export const execute = withErrorHandling(async (interaction) => {
   const server = resolveServer(interaction);

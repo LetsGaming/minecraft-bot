@@ -37,6 +37,35 @@ function detect(sample: string): boolean {
   return entries > 0;
 }
 
+/** The node of a `key = value` line, or null when the line is not one. */
+function entryNode(
+  line: string,
+  start: number,
+  section: string | null,
+  comments: CommentBlock,
+): ConfigNode | null {
+  const m = ENTRY.exec(line);
+  if (!m) return null;
+  const [, indent = "", rawKey = "", sep = "", value = ""] = m;
+  const key = rawKey.trim();
+  const valueStart = start + indent.length + rawKey.length + sep.length;
+
+  const quoted = value.length >= 2 && value.startsWith('"') && value.endsWith('"');
+  const inner = quoted ? value.slice(1, -1) : value;
+  const scalar = quoted ? { kind: "string" as const, value: inner, float: false } : inferScalar(value);
+
+  return {
+    path: section === null ? [key] : [section, key],
+    key,
+    kind: scalar.kind,
+    value: scalar.value,
+    comments: comments.take(),
+    valueSpan: [valueStart, valueStart + value.length],
+    ...(quoted ? { hint: "quoted" } : scalar.float ? { hint: "float" } : {}),
+    ...integerFlag(scalar),
+  };
+}
+
 export const iniFormat: ConfigFormat = {
   id: "ini",
   extensions: [".ini"],
@@ -64,29 +93,9 @@ export const iniFormat: ConfigFormat = {
         comments.reset();
         continue;
       }
-      const m = ENTRY.exec(line);
-      if (!m) {
-        comments.reset();
-        continue;
-      }
-      const [, indent = "", rawKey = "", sep = "", value = ""] = m;
-      const key = rawKey.trim();
-      const valueStart = start + indent.length + rawKey.length + sep.length;
-
-      const quoted = value.length >= 2 && value.startsWith('"') && value.endsWith('"');
-      const inner = quoted ? value.slice(1, -1) : value;
-      const scalar = quoted ? { kind: "string" as const, value: inner, float: false } : inferScalar(value);
-
-      nodes.push({
-        path: section === null ? [key] : [section, key],
-        key,
-        kind: scalar.kind,
-        value: scalar.value,
-        comments: comments.take(),
-        valueSpan: [valueStart, valueStart + value.length],
-        ...(quoted ? { hint: "quoted" } : scalar.float ? { hint: "float" } : {}),
-        ...integerFlag(scalar),
-      });
+      const node = entryNode(line, start, section, comments);
+      if (node) nodes.push(node);
+      else comments.reset();
     }
     return { nodes: markDuplicates(nodes) };
   },

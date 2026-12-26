@@ -11,6 +11,7 @@
  * failure logs its detail and returns a fixed, path-free message.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import {
   runScript,
@@ -32,8 +33,9 @@ import {
 import { currentSession, type Session } from "../auth/auth.js";
 import { BadRequest, Conflict, Forbidden, HttpError } from "../errors.js";
 import { ServerActionParams, IdParams, LinesQuery, DryRunQuery } from "./schemas.js";
+import type { Api } from "./api.js";
 import { clampIntParam, flagParam } from "./query.js";
-import { auditAction, requireServer, wrapperCall } from "./support.js";
+import { auditAction, requireServer, wrapperCall, type ConfiguredServer } from "./support.js";
 import { isServerOperatorAction, capabilityForServerAction } from "@mcbot/schema/serverActions.js";
 import { errMsg } from "@mcbot/core/utils/error.js";
 
@@ -89,9 +91,51 @@ async function runServerAction(
   }
 }
 
+/** The stats files that belong to no player this server knows. */
+async function findPrunableStats(server: ConfiguredServer, serverId: string): Promise<string[]> {
+  // Same rule as /server prune-stats: a UUID is prunable when
+  // neither the whitelist nor the usercache can name it. That rule turns
+  // "could not read the lists" into "every player is unknown", so a
+  // failed or empty read refuses instead of pruning (AUD-004).
+  let uuids: string[];
+  let whitelist: Awaited<ReturnType<typeof readWhitelist>>;
+  let usercache: Awaited<ReturnType<typeof readUserCache>>;
+  try {
+    [uuids, whitelist, usercache] = await Promise.all([
+      listStatsUuids(server.config),
+      readWhitelist(server.config),
+      readUserCache(server.config),
+    ]);
+  } catch (err) {
+    log.error("web", `prune-stats on ${serverId}: reading players failed: ${errMsg(err)}`);
+    throw new HttpError(
+      503,
+      "Could not read the whitelist or usercache, so nothing was pruned: without them every player's stats would look orphaned.",
+    );
+  }
+  if (!Array.isArray(whitelist)) whitelist = [];
+  if (whitelist.length === 0 && usercache.length === 0) {
+    throw new Conflict(
+      "The whitelist and usercache are both empty, so nothing was pruned: every player's stats would look orphaned.",
+    );
+  }
+  const known = new Set(
+    [...whitelist, ...usercache]
+      .map((e) => (e.uuid ?? "").toLowerCase())
+      .filter(Boolean),
+  );
+  return uuids.filter((u) => !known.has(u.toLowerCase()));
+}
+
 export function registerServerRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerPendingActions(api);
+  registerScriptActions(api);
+  registerLogTail(api);
+  registerStatsPrune(api);
+}
 
+function registerPendingActions(api: Api): void {
   // server:control, not a per-action capability: start, stop, restart and
   // backup are all reversible and all interrupt the same people. The two
   // irreversible operations (restore, rollback) get their own routes and their
@@ -117,7 +161,9 @@ export function registerServerRoutes(app: FastifyInstance): void {
       return { ok: true };
     },
   );
+}
 
+function registerScriptActions(api: Api): void {
   // A rollback replaces the world from a snapshot and cannot be undone, so it
   // needs server:rollback, not server:control (AUD-003). The static segment
   // outranks the `:action` route below, so a rollback can never reach the
@@ -150,7 +196,9 @@ export function registerServerRoutes(app: FastifyInstance): void {
       return runServerAction(id, action, currentSession(req));
     },
   );
+}
 
+function registerLogTail(api: Api): void {
   api.get(
     "/api/servers/:id/log",
     {
@@ -173,7 +221,9 @@ export function registerServerRoutes(app: FastifyInstance): void {
       return { lines: value.split("\n").filter(Boolean), stale };
     },
   );
+}
 
+function registerStatsPrune(api: Api): void {
   // Deleting stats files is destructive but bounded and re-derivable from the
   // server itself, so it sits with the other reversible operations rather than
   // earning a capability of its own.
@@ -186,38 +236,7 @@ export function registerServerRoutes(app: FastifyInstance): void {
     async (req) => {
       const server = requireServer(req.params.id);
 
-      // Same rule as /server prune-stats: a UUID is prunable when
-      // neither the whitelist nor the usercache can name it. That rule turns
-      // "could not read the lists" into "every player is unknown", so a
-      // failed or empty read refuses instead of pruning (AUD-004).
-      let uuids: string[];
-      let whitelist: Awaited<ReturnType<typeof readWhitelist>>;
-      let usercache: Awaited<ReturnType<typeof readUserCache>>;
-      try {
-        [uuids, whitelist, usercache] = await Promise.all([
-          listStatsUuids(server.config),
-          readWhitelist(server.config),
-          readUserCache(server.config),
-        ]);
-      } catch (err) {
-        log.error("web", `prune-stats on ${req.params.id}: reading players failed: ${errMsg(err)}`);
-        throw new HttpError(
-          503,
-          "Could not read the whitelist or usercache, so nothing was pruned: without them every player's stats would look orphaned.",
-        );
-      }
-      if (!Array.isArray(whitelist)) whitelist = [];
-      if (whitelist.length === 0 && usercache.length === 0) {
-        throw new Conflict(
-          "The whitelist and usercache are both empty, so nothing was pruned: every player's stats would look orphaned.",
-        );
-      }
-      const known = new Set(
-        [...whitelist, ...usercache]
-          .map((e) => (e.uuid ?? "").toLowerCase())
-          .filter(Boolean),
-      );
-      const prunable = uuids.filter((u) => !known.has(u.toLowerCase()));
+      const prunable = await findPrunableStats(server, req.params.id);
 
       if (flagParam(req.query.dryRun)) {
         return { dryRun: true, prunable };
@@ -237,3 +256,5 @@ export function registerServerRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerServerRoutes };

@@ -11,10 +11,6 @@ import type { ServerInstance } from "@mcbot/core/utils/server/server.js";
 import { getHostResources } from "@mcbot/core/utils/server/hostResources.js";
 import { parsePlayerCounts } from "@mcbot/core/utils/minecraft/playerCounts.js";
 import {
-  getRemoteManifest,
-  detectCapabilities,
-} from "@mcbot/core/utils/server/serverAccess.js";
-import {
   HealthSource,
   RconState,
   ServerState,
@@ -23,8 +19,9 @@ import {
 } from "@mcbot/schema/serverState.js";
 import type { ServerStatus } from "@mcbot/schema/contract.js";
 import { noteWrapperState } from "@mcbot/core/utils/wrapper/queueFlush.js";
-import { remember, recall } from "@mcbot/core/utils/wrapper/lastKnown.js";
 import { cached, invalidatePrefix } from "@mcbot/core/utils/cache.js";
+import { rememberEnrichment, withLastKnownEnrichment } from "./enrichment.js";
+import { wrapperFeatures, forgetServerFeatures, forgetAllFeatures } from "./wrapperFeatures.js";
 
 // The dashboard polls /api/status on its own timer (StatusView, OverviewView
 //, each an independent poller, see useServerStatus.ts) and the Prometheus
@@ -56,12 +53,9 @@ function cachedHostResources(
   return cached(`status:info:${server.id}`, HOST_INFO_TTL_MS, () => getHostResources(server.config));
 }
 
-export async function collectStatus(serverId: string): Promise<ServerStatus> {
-  const server = getServerInstance(serverId);
-  if (!server) throw new Error(`unknown server ${serverId}`);
-
-  const health = await cachedHealth(server);
-  const base: ServerStatus = {
+/** What the health check alone says: the live facts, with every wrapper-derived field still empty. */
+function statusFromHealth(serverId: string, health: Awaited<ReturnType<typeof cachedHealth>>): ServerStatus {
+  return {
     id: serverId,
     state: health.state,
     rcon: health.rcon,
@@ -83,6 +77,56 @@ export async function collectStatus(serverId: string): Promise<ServerStatus> {
     features: null,
     host: null,
   };
+}
+
+/** The wrapper's roster, or null when its counts cannot be read. */
+function rosterFrom(list: Awaited<ReturnType<typeof cachedList>> & { ok: true }): ServerStatus["players"] {
+  const { online, max } = parsePlayerCounts(list.value);
+  if (online === null || max === null) return null;
+  // The wrapper reads the real roster over RCON, not a sample.
+  return { online, max, names: list.value.players ?? [], sampled: false };
+}
+
+async function readTps(server: ServerInstance): Promise<ServerStatus["tps"]> {
+  try {
+    const tps = await cachedTps(server);
+    return tps?.tps1m ?? null;
+  } catch {
+    /* tps unavailable (vanilla) */
+    return null;
+  }
+}
+
+async function readHost(server: ServerInstance): Promise<ServerStatus["host"]> {
+  try {
+    const host = await cachedHostResources(server);
+    if (!host) return null;
+    return {
+      process: host.process
+        ? { rssBytes: host.process.rssBytes, cpuPercent: host.process.cpuPercent }
+        : null,
+      machine: host.machine,
+      disks: host.disks.map((d) => ({
+        path: d.path,
+        sizeBytes: d.sizeBytes,
+        mountPoint: d.filesystem.mountPoint,
+        usedPercent: d.filesystem.usedPercent,
+        usedBytes: Math.max(d.filesystem.totalBytes - d.filesystem.availableBytes, 0),
+        totalBytes: d.filesystem.totalBytes,
+      })),
+    };
+  } catch {
+    /* host metrics stay null */
+    return null;
+  }
+}
+
+export async function collectStatus(serverId: string): Promise<ServerStatus> {
+  const server = getServerInstance(serverId);
+  if (!server) throw new Error(`unknown server ${serverId}`);
+
+  const health = await cachedHealth(server);
+  const base = statusFromHealth(serverId, health);
 
   // Probed before every early return below, because what the WRAPPER can do
   // is independent of whether the Minecraft server is running. Assigning this
@@ -110,176 +154,21 @@ export async function collectStatus(serverId: string): Promise<ServerStatus> {
 
   const list = await cachedList(server);
   if (!list.ok) return withLastKnownEnrichment(serverId, base);
-  const { online, max } = parsePlayerCounts(list.value);
   // A count that cannot be read keeps the ping-derived roster instead of
   // replacing it with an invented one.
-  if (online !== null && max !== null) {
-    base.players = {
-      online,
-      max,
-      names: list.value.players ?? [],
-      // The wrapper reads the real roster over RCON, not a sample.
-      sampled: false,
-    };
-  }
-
-  try {
-    const tps = await cachedTps(server);
-    base.tps = tps?.tps1m ?? null;
-  } catch {
-    /* tps unavailable (vanilla) */
-  }
-  try {
-    const host = await cachedHostResources(server);
-    if (host) {
-      base.host = {
-        process: host.process
-          ? { rssBytes: host.process.rssBytes, cpuPercent: host.process.cpuPercent }
-          : null,
-        machine: host.machine,
-        disks: host.disks.map((d) => ({
-          path: d.path,
-          sizeBytes: d.sizeBytes,
-          mountPoint: d.filesystem.mountPoint,
-          usedPercent: d.filesystem.usedPercent,
-          usedBytes: Math.max(
-            d.filesystem.totalBytes - d.filesystem.availableBytes,
-            0,
-          ),
-          totalBytes: d.filesystem.totalBytes,
-        })),
-      };
-    }
-  } catch {
-    /* host metrics stay null */
-  }
+  base.players = rosterFrom(list) ?? base.players;
+  base.tps = await readTps(server);
+  base.host = await readHost(server);
 
   rememberEnrichment(serverId, base);
   return base;
 }
 
-/**
- * The wrapper-derived half of a status: the fields a direct ping cannot supply.
- *
- * Cached and replayed as a unit rather than field by field, because they are
- * one observation of one moment. Mixing a fresh TPS with an hour-old disk
- * reading would produce a card that never existed.
- */
-interface Enrichment {
-  tps: ServerStatus["tps"];
-  host: ServerStatus["host"];
-  players: ServerStatus["players"];
-}
-
-function rememberEnrichment(serverId: string, status: ServerStatus): void {
-  // Only worth keeping if we actually learned something beyond the ping.
-  if (status.host === null && status.tps === null) return;
-  remember(serverId, "statusEnrichment", {
-    tps: status.tps,
-    host: status.host,
-    players: status.players,
-  } satisfies Enrichment);
-}
-
-/**
- * Fill a wrapper-less status from the last one we managed to enrich.
- *
- * `state`, `rcon`, `wrapper` and the ping's own player counts are deliberately
- * NOT taken from cache: those are live facts this poll just established, and
- * replacing them with old ones would be the failure this whole feature exists
- * to avoid, an interface asserting something it does not know.
- *
- * Only the fields the wrapper alone can answer are restored, and `staleSince`
- * marks them so the card can say the metrics are from earlier.
- */
-function withLastKnownEnrichment(serverId: string, base: ServerStatus): ServerStatus {
-  const cached = recall<Enrichment>(serverId, "statusEnrichment", "wrapper unreachable");
-  if (!cached) return base;
-  return {
-    ...base,
-    tps: cached.value.tps,
-    host: cached.value.host,
-    // A live ping beats a cached roster; only fall back when it had none.
-    players: base.players ?? cached.value.players,
-    metricsStale: cached.stale,
-  };
-}
-
-/**
- * The shape callers fall back to when collection itself throws.
- *
- * `unreachable`, not `offline`: reaching this means the bot's own status pass
- * broke, which says nothing whatsoever about the Minecraft server. Naming it
- * "offline" is how a dashboard error became a server-down report.
- */
-/**
- * What this server's wrapper says it can do.
- *
- * The dashboard has to ask the wrapper itself. `ServerInstance.capabilities`
- * is filled by `probeCapabilities()`, which only the BOT process calls, the
- * dashboard runs as its own process and shares nothing but config.json, so
- * reading that field here returns null forever and every feature-gated
- * control disappears. (That is exactly what happened: the Backups tab was
- * hidden on every host because this asked the wrong side.)
- *
- * Two sources, because they answer different questions:
- *   detectCapabilities , which suite scripts exist on this host
- *   the manifest       , which ROUTES this wrapper serves, generated from
- *                         its real router, so it cannot claim a feature the
- *                         process does not have
- *
- * Cached per server, because the status view polls every 15 s and this only
- * changes when the wrapper or the suite is redeployed.
- */
-const featureCache = new Map<string, { at: number; value: ServerStatus["features"] }>();
-const FEATURE_TTL_MS = 5 * MS.minute;
-
-/**
- * Forget what the wrapper said it can do.
- *
- * Needed whenever a server's config changes under us, a new apiUrl or a
- * redeployed wrapper would otherwise keep answering from a five-minute-old
- * probe. Tests use it for isolation; `/config reload` should call it too.
- */
-export function forgetServerFeatures(serverId: string): void {
-  featureCache.delete(serverId);
-}
+export { forgetServerFeatures };
 
 export function clearFeatureCache(): void {
-  featureCache.clear();
+  forgetAllFeatures();
   invalidatePrefix("status:");
-}
-
-async function wrapperFeatures(server: {
-  id: string;
-  config: Parameters<typeof getRemoteManifest>[0];
-}): Promise<ServerStatus["features"]> {
-  const hit = featureCache.get(server.id);
-  if (hit && Date.now() - hit.at < FEATURE_TTL_MS) return hit.value;
-
-  let value: ServerStatus["features"] = null;
-  try {
-    const [caps, manifest] = await Promise.all([
-      detectCapabilities(server.config),
-      getRemoteManifest(server.config),
-    ]);
-    value = {
-      scripts: { ...caps.scripts },
-      restore: caps.restore ?? false,
-      backupFiles: manifest?.features?.["backup-files"] !== undefined,
-      // A v1 wrapper has the feature but not the DELETE route, the plain
-      // `!== undefined` check above can't tell v1 from v2, so this needs
-      // the version specifically (same reasoning host-info v2 gating uses).
-      backupDelete: (manifest?.features?.["backup-files"]?.version ?? 0) >= 2,
-    };
-  } catch {
-    // Null means "could not ask", NOT "does not have it". An unreachable
-    // wrapper is temporary and the status card already says so; hiding half
-    // the UI on top of that just makes an outage look like a regression.
-    value = null;
-  }
-  featureCache.set(server.id, { at: Date.now(), value });
-  return value;
 }
 
 export function unknownStatus(serverId: string): ServerStatus {

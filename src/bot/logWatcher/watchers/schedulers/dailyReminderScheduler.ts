@@ -51,14 +51,20 @@ export function isDue(data: UserClaimData, now: number): boolean {
   return (data.lastReminderAt ?? 0) < data.lastClaim; // not yet reminded this cycle
 }
 
+/** When an opted-in claim's next reminder falls due, or null when none is coming. */
+function pendingDueAt(data: UserClaimData): number | null {
+  if (data.remind !== true || !data.lastClaim || data.lastClaim <= 0) return null;
+  if ((data.lastReminderAt ?? 0) >= data.lastClaim) return null;
+  return data.lastClaim + DAILY_COOLDOWN_MS;
+}
+
 /** The earliest moment after `now` when a reminder becomes due, or null. */
 export function nextDueAt(store: ClaimedDailyStore, now: number): number | null {
   let next: number | null = null;
   for (const claimed of Object.values(store.servers)) {
     for (const data of Object.values(claimed)) {
-      if (data.remind !== true || !data.lastClaim || data.lastClaim <= 0) continue;
-      if ((data.lastReminderAt ?? 0) >= data.lastClaim) continue;
-      const at = data.lastClaim + DAILY_COOLDOWN_MS;
+      const at = pendingDueAt(data);
+      if (at === null) continue;
       if (at <= now) continue; // already due: the poll handles it, an immediate timer would spin on a failing DM
       if (next === null || at < next) next = at;
     }
@@ -148,7 +154,11 @@ export async function processDailyReminders(
   return sent;
 }
 
-export function startDailyReminderScheduler(client: Client): Poller {
+/** The exact timer for the next due reminder. `requestArm` re-reads the store and re-arms. */
+function createReminderTimer(onDue: () => Promise<void>): {
+  requestArm: () => void;
+  stop: () => void;
+} {
   let timer: LongTimer | null = null;
   let armQueued = false;
   let stopped = false;
@@ -160,7 +170,7 @@ export function startDailyReminderScheduler(client: Client): Poller {
     const at = nextDueAt(await loadClaimedStore(), Date.now());
     if (at === null || stopped) return;
     timer = scheduleAt(at, () => {
-      void pass();
+      void onDue();
     });
   };
 
@@ -176,16 +186,27 @@ export function startDailyReminderScheduler(client: Client): Poller {
     }, 50).unref();
   };
 
+  return {
+    requestArm,
+    stop(): void {
+      stopped = true;
+      timer?.cancel();
+    },
+  };
+}
+
+export function startDailyReminderScheduler(client: Client): Poller {
   const pass = async (): Promise<void> => {
     await processDailyReminders(client);
-    requestArm();
+    reminderTimer.requestArm();
   };
+  const reminderTimer = createReminderTimer(pass);
 
-  const unsubscribe = onClaimedStoreChange(requestArm);
+  const unsubscribe = onClaimedStoreChange(reminderTimer.requestArm);
   const poller = startPoller("dailyReminder", pass, CHECK_INTERVAL_MS, {
     initialDelayMs: FIRST_PASS_DELAY_MS,
   });
-  requestArm();
+  reminderTimer.requestArm();
 
   log.info(
     "dailyReminder",
@@ -193,9 +214,8 @@ export function startDailyReminderScheduler(client: Client): Poller {
   );
   return {
     stop(): void {
-      stopped = true;
       unsubscribe();
-      timer?.cancel();
+      reminderTimer.stop();
       poller.stop();
     },
   };

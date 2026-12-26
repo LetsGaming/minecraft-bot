@@ -24,6 +24,74 @@ import {
 } from "@mcbot/core/utils/stores/dailyStore.js";
 import { formatSpan } from "@mcbot/core/utils/duration.js";
 import { t } from "@mcbot/core/utils/i18n.js";
+import type { UserClaimData } from "@mcbot/core/types/index.js";
+
+type Sessions = ReturnType<typeof getPlayerSummary>;
+
+function sessionLines(sessions: NonNullable<Sessions>): string[] {
+  const lines: string[] = [];
+  const playtime = sessions.playtimeMs;
+  if (playtime > 0) {
+    lines.push(
+      t("profile.playtime", {
+        playtime: formatSpan(playtime),
+        sessions: sessions.sessions,
+      }),
+    );
+  }
+  if (sessions.online) {
+    lines.push(t("profile.onlineNow"));
+  } else if (sessions.lastSeen) {
+    lines.push(
+      t("profile.lastSeen", {
+        when: discordTime(Math.floor(sessions.lastSeen / 1000), "R"),
+      }),
+    );
+  }
+  return lines;
+}
+
+function profileLines(
+  ownerId: string | null | undefined,
+  audit: Awaited<ReturnType<typeof getAuditEntry>>,
+  sessions: Sessions,
+  claims: UserClaimData | null,
+): string[] {
+  const lines: string[] = [];
+
+  lines.push(
+    ownerId
+      ? t("profile.linked", { mention: `<@${ownerId}>` })
+      : t("profile.notLinked"),
+  );
+
+  // An entry with removedBy means the player was later un-whitelisted ,
+  // showing "whitelisted by X" for them would be wrong, so skip it.
+  if (audit?.addedBy && audit.addedAt && !audit.removedBy) {
+    lines.push(
+      t("profile.whitelisted", {
+        by: audit.addedBy,
+        at: audit.addedAt,
+      }),
+    );
+  }
+
+  if (sessions) lines.push(...sessionLines(sessions));
+
+  if (claims) {
+    lines.push(
+      t("profile.streak", {
+        current: claims.currentStreak,
+        longest: claims.longestStreak,
+      }),
+    );
+  }
+
+  if (lines.length === 0) {
+    lines.push(t("profile.nothingKnown"));
+  }
+  return lines;
+}
 
 export const data = new SlashCommandBuilder()
   .setName("profile")
@@ -60,58 +128,7 @@ export const execute = withErrorHandling(async (interaction) => {
       : Promise.resolve(null),
   ]);
 
-  const lines: string[] = [];
-
-  lines.push(
-    ownerId
-      ? t("profile.linked", { mention: `<@${ownerId}>` })
-      : t("profile.notLinked"),
-  );
-
-  // An entry with removedBy means the player was later un-whitelisted ,
-  // showing "whitelisted by X" for them would be wrong, so skip it.
-  if (audit?.addedBy && audit.addedAt && !audit.removedBy) {
-    lines.push(
-      t("profile.whitelisted", {
-        by: audit.addedBy,
-        at: audit.addedAt,
-      }),
-    );
-  }
-
-  if (sessions) {
-    const playtime = sessions.playtimeMs;
-    if (playtime > 0) {
-      lines.push(
-        t("profile.playtime", {
-          playtime: formatSpan(playtime),
-          sessions: sessions.sessions,
-        }),
-      );
-    }
-    if (sessions.online) {
-      lines.push(t("profile.onlineNow"));
-    } else if (sessions.lastSeen) {
-      lines.push(
-        t("profile.lastSeen", {
-          when: discordTime(Math.floor(sessions.lastSeen / 1000), "R"),
-        }),
-      );
-    }
-  }
-
-  if (claims) {
-    lines.push(
-      t("profile.streak", {
-        current: claims.currentStreak,
-        longest: claims.longestStreak,
-      }),
-    );
-  }
-
-  if (lines.length === 0) {
-    lines.push(t("profile.nothingKnown"));
-  }
+  const lines = profileLines(ownerId, audit, sessions, claims);
 
   const embed = createPlayerEmbed(
     player,

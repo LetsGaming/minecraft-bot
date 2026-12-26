@@ -41,7 +41,7 @@
 </template>
 
 <script lang="ts">
-import { defineComponent, inject, useId, type PropType } from "vue";
+import { defineComponent, inject, useId } from "vue";
 import { isRecord } from "../../utils/isRecord";
 import InputText from "primevue/inputtext";
 import Button from "primevue/button";
@@ -50,9 +50,8 @@ import {
   mapValueSchema,
   classifyField,
   type JsonSchemaNode,
-  type Definitions,
 } from "./schemaField.js";
-import { anyValueProp } from "./anyValueProp.js";
+import { groupComputed, groupProps } from "./groupField.js";
 import { SchemaFormKey } from "../../composables/useSchemaForm.js";
 import { t } from "../../i18n.js";
 
@@ -65,19 +64,7 @@ import { t } from "../../i18n.js";
 export default defineComponent({
   name: "MapField",
   components: { InputText, Button, MapEntry },
-  props: {
-    name: { type: String, required: true },
-    label: { type: String, default: "" },
-    schema: { type: Object as PropType<JsonSchemaNode>, required: true },
-    definitions: {
-      type: Object as PropType<Definitions>,
-      required: false,
-      default: undefined,
-    },
-    modelValue: anyValueProp,
-    path: { type: Array as PropType<string[]>, required: false, default: () => [] },
-    keyPath: { type: Array as PropType<string[]>, required: false, default: () => [] },
-  },
+  props: groupProps,
   emits: ["update:model-value"],
   setup() {
     return { form: inject(SchemaFormKey, undefined), t, addId: `map-add-${useId()}` };
@@ -95,24 +82,7 @@ export default defineComponent({
     valueSchema(): JsonSchemaNode {
       return mapValueSchema(this.schema, this.definitions);
     },
-    description(): string {
-      return this.schema.description ?? "";
-    },
-    keyText(): string {
-      return this.keyPath.join(".");
-    },
-    fieldId(): string {
-      return this.form && this.keyPath.length ? this.form.idFor(this.keyPath) : "";
-    },
-    error(): string {
-      return this.form && this.keyPath.length ? this.form.errorFor(this.keyPath) : "";
-    },
-    filtering(): boolean {
-      return this.form?.filtering() ?? false;
-    },
-    locked(): boolean {
-      return this.form?.locked() ?? false;
-    },
+    ...groupComputed,
     canAdd(): boolean {
       return this.newKey.trim().length > 0;
     },
@@ -159,29 +129,9 @@ export default defineComponent({
 });
 </script>
 
+<style scoped src="./fieldGroup.css"></style>
+
 <style scoped>
-.group {
-  min-width: 0;
-  margin: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--space-3) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-surface);
-  scroll-margin-top: 112px;
-}
-.group.has-error { border-color: var(--danger); }
-.group legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1) var(--space-2);
-  padding: 0 var(--space-2);
-  max-width: 100%;
-}
-.g-title { font-weight: 600; color: var(--text); }
-.g-key { font: 400 var(--text-xs) / 1.4 var(--font-mono); color: var(--text-dim); overflow-wrap: anywhere; }
-.g-help { margin: var(--space-1) var(--space-2) var(--space-2); color: var(--text-dim); font-size: var(--text-sm); max-width: 64ch; }
-.g-error { margin: var(--space-1) var(--space-2); color: var(--danger); font-size: var(--text-sm); }
-.g-empty { margin: var(--space-1) var(--space-2) var(--space-2); color: var(--text-dim); font-size: var(--text-sm); }
 .map-add { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: var(--space-3) var(--space-2) 0; }
 .map-add :deep(.p-inputtext) { flex: 1 1 180px; min-width: 0; }
 @media (max-width: 760px) {

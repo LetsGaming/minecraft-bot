@@ -159,51 +159,42 @@ function buildResultLines(poll: Poll): { lines: string[]; total: number } {
   return { lines, total };
 }
 
-/** Close a poll and announce results in both directions. Idempotent. */
-export async function closePoll(client: Client, pollId: string): Promise<void> {
-  const poll = await updatePollStore((store) => {
-    const found = getPollById(store, pollId);
-    if (!found || found.status === "closed") return null;
-    found.status = "closed";
-    return found;
-  });
-  if (!poll) return;
-
-  const timer = closeTimers.get(pollId);
-  if (timer) clearTimeout(timer);
-  closeTimers.delete(pollId);
-
-  const { lines, total } = buildResultLines(poll);
-
-  // Discord side: strip the buttons off the original message, post results.
+/** Strip the buttons off the original message and post the results. */
+async function announceOnDiscord(
+  client: Client,
+  poll: Poll,
+  lines: string[],
+  total: number,
+): Promise<void> {
   try {
     const channel = await client.channels.fetch(poll.channelId);
-    if (channel && "messages" in channel) {
-      const message = await channel.messages
-        .fetch(poll.messageId)
-        .catch(() => null);
-      if (message) await message.edit({ components: [] });
-      if ("send" in channel) {
-        await channel.send({
-          embeds: [
-            createEmbed({
-              title: t("poll.resultTitle"),
-              description: `**${poll.question}**\n\n${lines.join("\n")}\n\n${t(
-                "poll.resultTotal",
-                { total },
-              )}`,
-              color: EmbedColor.Info,
-              footer: { text: pollServerIds(poll).join(", ") },
-            }),
-          ],
-        });
-      }
+    if (!channel || !("messages" in channel)) return;
+    const message = await channel.messages
+      .fetch(poll.messageId)
+      .catch(() => null);
+    if (message) await message.edit({ components: [] });
+    if ("send" in channel) {
+      await channel.send({
+        embeds: [
+          createEmbed({
+            title: t("poll.resultTitle"),
+            description: `**${poll.question}**\n\n${lines.join("\n")}\n\n${t(
+              "poll.resultTotal",
+              { total },
+            )}`,
+            color: EmbedColor.Info,
+            footer: { text: pollServerIds(poll).join(", ") },
+          }),
+        ],
+      });
     }
   } catch (err) {
     log.error("polls", `Failed to announce results on Discord: ${errMsg(err)}`);
   }
+}
 
-  // In-game side: every participating instance gets the results.
+/** Every participating instance gets the results. */
+async function announceInGame(poll: Poll): Promise<void> {
   const counts = tallyPoll(poll);
   for (const serverId of pollServerIds(poll)) {
     const server = getServerInstance(serverId);
@@ -220,6 +211,25 @@ export async function closePoll(client: Client, pollId: string): Promise<void> {
       });
     }
   }
+}
+
+/** Close a poll and announce results in both directions. Idempotent. */
+export async function closePoll(client: Client, pollId: string): Promise<void> {
+  const poll = await updatePollStore((store) => {
+    const found = getPollById(store, pollId);
+    if (!found || found.status === "closed") return null;
+    found.status = "closed";
+    return found;
+  });
+  if (!poll) return;
+
+  const timer = closeTimers.get(pollId);
+  if (timer) clearTimeout(timer);
+  closeTimers.delete(pollId);
+
+  const { lines, total } = buildResultLines(poll);
+  await announceOnDiscord(client, poll, lines, total);
+  await announceInGame(poll);
 
   log.info("polls", `Poll ${pollId} closed (${total} vote(s))`);
 }

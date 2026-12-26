@@ -1,0 +1,19 @@
+/* The row at the foot of a section that shows or hides the settings still on their default. */
+.rest-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-h);
+  padding: 0 var(--space-4);
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--border);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.rest-toggle:hover { color: var(--text); background: var(--surface-raised); }
+.rest-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

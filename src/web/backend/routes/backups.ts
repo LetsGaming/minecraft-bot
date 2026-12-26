@@ -14,6 +14,7 @@
  */
 import { Readable } from "stream";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import {
   readBackups,
@@ -30,6 +31,7 @@ import { scriptFailureError, scriptResultBody } from "./scriptFailure.js";
 import { errMsg } from "@mcbot/core/utils/error.js";
 import { BadGateway, HttpError, NotFound } from "../errors.js";
 import { IdParams, BackupFileParams, BackupIndexQuery } from "./schemas.js";
+import type { Api } from "./api.js";
 import { clampIntParam } from "./query.js";
 import {
   OPERATION_FAILED,
@@ -55,7 +57,14 @@ const FORWARDED_HEADERS = [
 
 export function registerBackupRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerBackupIndex(api);
+  registerBackupSummary(api);
+  registerBackupDownload(api);
+  registerBackupRestore(api);
+  registerBackupDelete(api);
+}
 
+function registerBackupIndex(api: Api): void {
   api.get(
     "/api/servers/:id/backups/files",
     {
@@ -88,7 +97,9 @@ export function registerBackupRoutes(app: FastifyInstance): void {
       });
     },
   );
+}
 
+function registerBackupSummary(api: Api): void {
   api.get(
     "/api/servers/:id/backups/summary",
     {
@@ -121,7 +132,9 @@ export function registerBackupRoutes(app: FastifyInstance): void {
       });
     },
   );
+}
 
+function registerBackupDownload(api: Api): void {
   api.get(
     "/api/servers/:id/backups/files/:fileId/download",
     {
@@ -169,7 +182,9 @@ export function registerBackupRoutes(app: FastifyInstance): void {
         .send(Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]));
     },
   );
+}
 
+function registerBackupRestore(api: Api): void {
   api.post(
     "/api/servers/:id/backups/files/:fileId/restore",
     {
@@ -213,7 +228,9 @@ export function registerBackupRoutes(app: FastifyInstance): void {
       }
     },
   );
+}
 
+function registerBackupDelete(api: Api): void {
   api.delete(
     "/api/servers/:id/backups/files/:fileId",
     {
@@ -247,3 +264,5 @@ export function registerBackupRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerBackupRoutes };

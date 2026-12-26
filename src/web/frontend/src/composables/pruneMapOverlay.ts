@@ -63,7 +63,7 @@ export function regionRect(camera: Camera, size: ViewSize, rx: number, rz: numbe
 type View = ReturnType<typeof visibleRegions>;
 
 export function drawOverlay(ctx: CanvasRenderingContext2D, scene: OverlayScene): void {
-  const { camera: cam, size, theme: th } = scene;
+  const { camera: cam, size } = scene;
   const v = visibleRegions(cam, size);
   const inView = (rx: number, rz: number): boolean => rx >= v.rx0 && rx <= v.rx1 && rz >= v.rz0 && rz <= v.rz1;
 
@@ -79,8 +79,15 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, scene: OverlayScene):
   if (cam.zoom >= 8) drawChunkMarks(ctx, scene, v, inView);
 
   if (scene.showGrid) drawGrid(ctx, scene, v);
+  drawZones(ctx, scene);
+  if (scene.dragRect) drawDragRect(ctx, scene, scene.dragRect);
+  if (scene.inspected) drawInspectedRing(ctx, scene, scene.inspected);
+  if (scene.hover) drawHoverRing(ctx, scene, scene.hover);
+}
 
-  // Protected zones: dashed, so they differ from the protected fill in more than hue.
+// Protected zones: dashed, so they differ from the protected fill in more than hue.
+function drawZones(ctx: CanvasRenderingContext2D, scene: OverlayScene): void {
+  const { camera: cam, size, theme: th } = scene;
   ctx.lineWidth = 2;
   ctx.strokeStyle = th.zone;
   ctx.setLineDash([6, 4]);
@@ -91,34 +98,32 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, scene: OverlayScene):
     ctx.strokeRect(a.sx, a.sz, b.sx - a.sx, b.sz - a.sz);
   }
   ctx.setLineDash([]);
+}
 
-  if (scene.dragRect) drawDragRect(ctx, scene, scene.dragRect);
+function drawInspectedRing(ctx: CanvasRenderingContext2D, scene: OverlayScene, open: { cx: number; cz: number }): void {
+  const { camera: cam, size, theme: th } = scene;
+  const a = worldToScreen(cam, size, open.cx, open.cz);
+  const px = Math.max(cam.zoom, 4);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = th.surface;
+  ctx.strokeRect(a.sx - 2, a.sz - 2, px + 4, px + 4);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = th.text;
+  ctx.setLineDash([5, 3]);
+  ctx.strokeRect(a.sx - 2, a.sz - 2, px + 4, px + 4);
+  ctx.setLineDash([]);
+}
 
-  const open = scene.inspected;
-  if (open) {
-    const a = worldToScreen(cam, size, open.cx, open.cz);
-    const px = Math.max(cam.zoom, 4);
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = th.surface;
-    ctx.strokeRect(a.sx - 2, a.sz - 2, px + 4, px + 4);
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = th.text;
-    ctx.setLineDash([5, 3]);
-    ctx.strokeRect(a.sx - 2, a.sz - 2, px + 4, px + 4);
-    ctx.setLineDash([]);
-  }
-
-  const h = scene.hover;
-  if (h) {
-    const a = worldToScreen(cam, size, h.cx, h.cz);
-    const px = Math.max(cam.zoom, 3);
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = th.surface;
-    ctx.strokeRect(a.sx - 1, a.sz - 1, px + 2, px + 2);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = th.text;
-    ctx.strokeRect(a.sx - 0.5, a.sz - 0.5, px + 1, px + 1);
-  }
+function drawHoverRing(ctx: CanvasRenderingContext2D, scene: OverlayScene, hover: { cx: number; cz: number }): void {
+  const { camera: cam, size, theme: th } = scene;
+  const a = worldToScreen(cam, size, hover.cx, hover.cz);
+  const px = Math.max(cam.zoom, 3);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = th.surface;
+  ctx.strokeRect(a.sx - 1, a.sz - 1, px + 2, px + 2);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = th.text;
+  ctx.strokeRect(a.sx - 0.5, a.sz - 0.5, px + 1, px + 1);
 }
 
 function drawGrid(ctx: CanvasRenderingContext2D, scene: OverlayScene, v: View): void {
@@ -178,6 +183,39 @@ function drawDragRect(ctx: CanvasRenderingContext2D, scene: OverlayScene, drag: 
   ctx.setLineDash([]);
 }
 
+/** Is a chunk drawn at `a` with side `z` entirely outside the canvas? */
+const offCanvas = (a: { sx: number; sz: number }, z: number, size: ViewSize): boolean =>
+  a.sx + z < 0 || a.sz + z < 0 || a.sx > size.width || a.sz > size.height;
+
+/** A diagonal on each chosen chunk of one region. */
+function traceChosen(ctx: CanvasRenderingContext2D, scene: OverlayScene, rx: number, rz: number, bits: Uint32Array): void {
+  const { camera: cam, size } = scene;
+  const z = cam.zoom;
+  for (let cz = 0; cz < REGION_CHUNKS; cz++) {
+    const row = bits[cz]!;
+    if (row === 0) continue;
+    for (let cx = 0; cx < REGION_CHUNKS; cx++) {
+      if (((row >>> cx) & 1) === 0) continue;
+      const a = worldToScreen(cam, size, rx * REGION_CHUNKS + cx, rz * REGION_CHUNKS + cz);
+      if (offCanvas(a, z, size)) continue;
+      ctx.moveTo(a.sx + 2, a.sz + z - 2);
+      ctx.lineTo(a.sx + z - 2, a.sz + 2);
+    }
+  }
+}
+
+/** An inset frame on each manual deletion of one region. */
+function traceManual(ctx: CanvasRenderingContext2D, scene: OverlayScene, r: RegionRef & { cell: Uint8Array }): void {
+  const { camera: cam, size } = scene;
+  const z = cam.zoom;
+  for (let slot = 0; slot < REGION_CELLS; slot++) {
+    if (!isManualCell(r.cell[slot]!)) continue;
+    const a = worldToScreen(cam, size, r.rx * REGION_CHUNKS + (slot % REGION_CHUNKS), r.rz * REGION_CHUNKS + Math.floor(slot / REGION_CHUNKS));
+    if (offCanvas(a, z, size)) continue;
+    ctx.rect(a.sx + 1.5, a.sz + 1.5, z - 3, z - 3);
+  }
+}
+
 /** Per-chunk marks at high zoom: a diagonal for chosen chunks, an inset frame for manual deletions. */
 function drawChunkMarks(
   ctx: CanvasRenderingContext2D,
@@ -185,26 +223,14 @@ function drawChunkMarks(
   v: View,
   inView: (rx: number, rz: number) => boolean,
 ): void {
-  const { camera: cam, size, theme: th } = scene;
-  const z = cam.zoom;
+  const { theme: th } = scene;
   ctx.lineWidth = 1;
   ctx.setLineDash([]);
 
   ctx.strokeStyle = css(th.selection, 0.9);
   ctx.beginPath();
   scene.selection.forEachRegion(scene.dimension, (rx, rz, bits) => {
-    if (!inView(rx, rz)) return;
-    for (let cz = 0; cz < REGION_CHUNKS; cz++) {
-      const row = bits[cz]!;
-      if (row === 0) continue;
-      for (let cx = 0; cx < REGION_CHUNKS; cx++) {
-        if (((row >>> cx) & 1) === 0) continue;
-        const a = worldToScreen(cam, size, rx * REGION_CHUNKS + cx, rz * REGION_CHUNKS + cz);
-        if (a.sx + z < 0 || a.sz + z < 0 || a.sx > size.width || a.sz > size.height) continue;
-        ctx.moveTo(a.sx + 2, a.sz + z - 2);
-        ctx.lineTo(a.sx + z - 2, a.sz + 2);
-      }
-    }
+    if (inView(rx, rz)) traceChosen(ctx, scene, rx, rz, bits);
   });
   ctx.stroke();
 
@@ -213,12 +239,7 @@ function drawChunkMarks(
   ctx.beginPath();
   for (const r of scene.regions) {
     if (r.rx < v.rx0 || r.rx > v.rx1 || r.rz < v.rz0 || r.rz > v.rz1) continue;
-    for (let slot = 0; slot < REGION_CELLS; slot++) {
-      if (!isManualCell(r.cell[slot]!)) continue;
-      const a = worldToScreen(cam, size, r.rx * REGION_CHUNKS + (slot % REGION_CHUNKS), r.rz * REGION_CHUNKS + Math.floor(slot / REGION_CHUNKS));
-      if (a.sx + z < 0 || a.sz + z < 0 || a.sx > size.width || a.sz > size.height) continue;
-      ctx.rect(a.sx + 1.5, a.sz + 1.5, z - 3, z - 3);
-    }
+    traceManual(ctx, scene, r);
   }
   ctx.stroke();
   ctx.setLineDash([]);

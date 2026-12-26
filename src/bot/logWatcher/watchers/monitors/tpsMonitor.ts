@@ -1,4 +1,4 @@
-import { type Client } from "discord.js";
+import { type Client, type EmbedBuilder } from "discord.js";
 import { log } from "@mcbot/core/utils/logger.js";
 import { type GuildConfigSource } from "../../../utils/guild/guildConfigs.js";
 import { tryLoadConfig } from "@mcbot/core/utils/config/configAccess.js";
@@ -51,6 +51,70 @@ function readSettings(): TpsSettings {
   };
 }
 
+/** The TPS figures for whichever windows the server reports. */
+function addTpsFields(embed: EmbedBuilder, tps: TpsResult): void {
+  if (tps.tps1m === null) return;
+  if ("tps5m" in tps && tps.tps5m !== undefined) {
+    embed.addFields(
+      { name: t("watchers.tpsWindow1m"), value: tps.tps1m.toFixed(1), inline: true },
+      { name: t("watchers.tpsWindow5m"), value: tps.tps5m.toFixed(1), inline: true },
+      { name: t("watchers.tpsWindow15m"), value: tps.tps15m.toFixed(1), inline: true },
+    );
+  } else {
+    embed.addFields({ name: "TPS", value: tps.tps1m.toFixed(1), inline: true });
+    if ("mspt" in tps && tps.mspt !== undefined) {
+      embed.addFields({ name: "MSPT", value: `${tps.mspt.toFixed(1)} ms`, inline: true });
+    }
+  }
+}
+
+function buildTpsEmbed(
+  server: string,
+  tps: TpsResult,
+  threshold: number,
+  level: AlertLevel,
+): EmbedBuilder {
+  const embed =
+    level === "ok"
+      ? createEmbed({
+          title: t("tps.recoveredTitle", { server }),
+          description: t("tps.recovered", { threshold }),
+          color: EmbedColor.Success,
+          timestamp: true,
+        })
+      : createEmbed({
+          title: t("tps.lowTitle", { server }),
+          description: t("tps.low", { threshold }),
+          color: level === "error" ? EmbedColor.Error : EmbedColor.Warning,
+          timestamp: true,
+        });
+  addTpsFields(embed, tps);
+  return embed;
+}
+
+function levelFor(tps1m: number, threshold: number): AlertLevel {
+  if (tps1m >= threshold) return "ok";
+  return classifyTps(tps1m) === "critical" ? "error" : "warning";
+}
+
+/** Records a reading; returns the level before it when it calls for an alert, else null. */
+function noteLevel(serverId: string, level: AlertLevel): AlertLevel | null {
+  const previous = levels.get(serverId) ?? "ok";
+  if (level === "ok") {
+    if (previous === "ok") return null;
+    levels.set(serverId, "ok");
+    warned.delete(serverId);
+    return previous;
+  }
+
+  // A repeat waits out the repeat interval; a rise in severity does not.
+  const lastWarn = warned.get(serverId) ?? 0;
+  if (!shouldPing(previous, level) && Date.now() - lastWarn < REPEAT_MS) return null;
+  warned.set(serverId, Date.now());
+  levels.set(serverId, level);
+  return previous;
+}
+
 /**
  * Poll a server's TPS and alert when it drops below the warning threshold.
  * The threshold and the poll interval are read from the live config on every
@@ -71,29 +135,9 @@ export function startTpsMonitor(
     }
     if (!tps || tps.tps1m === null) return;
 
-    const id = serverInstance.id;
-    const previous = levels.get(id) ?? "ok";
-    const level: AlertLevel =
-      tps.tps1m >= threshold
-        ? "ok"
-        : classifyTps(tps.tps1m) === "critical"
-          ? "error"
-          : "warning";
-
-    if (level === "ok") {
-      if (previous === "ok") return;
-      levels.set(id, "ok");
-      warned.delete(id);
-      await broadcast(tps, threshold, previous, level);
-      return;
-    }
-
-    // A repeat waits out the repeat interval; a rise in severity does not.
-    const lastWarn = warned.get(id) ?? 0;
-    if (!shouldPing(previous, level) && Date.now() - lastWarn < REPEAT_MS) return;
-    warned.set(id, Date.now());
-    levels.set(id, level);
-    await broadcast(tps, threshold, previous, level);
+    const level = levelFor(tps.tps1m, threshold);
+    const previous = noteLevel(serverInstance.id, level);
+    if (previous !== null) await broadcast(tps, threshold, previous, level);
   };
 
   const broadcast = (
@@ -108,43 +152,10 @@ export function startTpsMonitor(
       serverId: serverInstance.id,
       logTag: "tps",
       describe: "Alert failed",
-      build: () => ({ embeds: [buildTpsEmbed(tps, threshold, level)] }),
+      build: () => ({ embeds: [buildTpsEmbed(serverInstance.id, tps, threshold, level)] }),
       mention: (target) =>
         alertMention(target.mentionRole, target.mentionPolicy, previous, level),
     });
-
-  const buildTpsEmbed = (tps: TpsResult, threshold: number, level: AlertLevel) => {
-    const server = serverInstance.id;
-    const embed =
-      level === "ok"
-        ? createEmbed({
-            title: t("tps.recoveredTitle", { server }),
-            description: t("tps.recovered", { threshold }),
-            color: EmbedColor.Success,
-            timestamp: true,
-          })
-        : createEmbed({
-            title: t("tps.lowTitle", { server }),
-            description: t("tps.low", { threshold }),
-            color: level === "error" ? EmbedColor.Error : EmbedColor.Warning,
-            timestamp: true,
-          });
-
-    if (tps.tps1m === null) return embed;
-    if ("tps5m" in tps && tps.tps5m !== undefined) {
-      embed.addFields(
-        { name: t("watchers.tpsWindow1m"), value: tps.tps1m.toFixed(1), inline: true },
-        { name: t("watchers.tpsWindow5m"), value: tps.tps5m.toFixed(1), inline: true },
-        { name: t("watchers.tpsWindow15m"), value: tps.tps15m.toFixed(1), inline: true },
-      );
-    } else {
-      embed.addFields({ name: "TPS", value: tps.tps1m.toFixed(1), inline: true });
-      if ("mspt" in tps && tps.mspt !== undefined) {
-        embed.addFields({ name: "MSPT", value: `${tps.mspt.toFixed(1)} ms`, inline: true });
-      }
-    }
-    return embed;
-  };
 
   const poller = startPoller("tps", checkTps, () => readSettings().intervalMs);
 

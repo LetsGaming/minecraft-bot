@@ -20,6 +20,7 @@
  * is exactly when someone wants to know how long the server has been down.
  */
 import type { FastifyInstance } from "fastify";
+import type { RouteModule } from "../routeModules.js";
 import { MS } from "@mcbot/schema";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import {
@@ -45,8 +46,9 @@ import { readThrough } from "@mcbot/core/utils/wrapper/lastKnown.js";
 import { errMsg } from "@mcbot/core/utils/error.js";
 import { BadRequest, BadGateway, HttpError } from "../errors.js";
 import { IdParams, LeaderboardQuery, AnalyticsRangeQuery } from "./schemas.js";
+import type { Api } from "./api.js";
 import { clampIntParam, intParam } from "./query.js";
-import { requireServer } from "./support.js";
+import { requireServer, type ConfiguredServer } from "./support.js";
 
 const ACTIVITY_HOURS_DEFAULT = ANALYTICS_CAP_HOURS.activity;
 const COMMAND_HOURS_DEFAULT = 30 * 24;
@@ -61,9 +63,88 @@ function formatRange(hours: number): string {
   return hours % 24 === 0 ? `${hours / 24}d` : `${hours}h`;
 }
 
+function activityHours(series: ReturnType<typeof loadPlayerCountSeries>) {
+  // `sum / samples` is the mean concurrent players for that hour,
+  // which is the honest reading: `max` alone makes one person
+  // logging in at 03:00 look like a busy night.
+  return series.map((bucket) => ({
+    at: bucket.h,
+    avg: bucket.samples > 0 ? bucket.sum / bucket.samples : 0,
+    peak: bucket.max,
+    samples: bucket.samples,
+  }));
+}
+
+/** The board for one stat: all time, or the change since the snapshot closest to the start of the range. */
+async function loadBoard(server: ConfiguredServer, statKey: string, rangeHours: number | null) {
+  if (rangeHours === null) {
+    const board = await buildLeaderboard(statKey, { limit: 25, server });
+    return { board, baselineAt: null, historyShorterThanRange: false };
+  }
+  const target = Date.now() - rangeHours * MS.hour;
+  const snapshot = await getSnapshotClosestTo(server.id, target);
+  const board = await buildLeaderboard(statKey, {
+    limit: 25,
+    server,
+    baseline: snapshot?.players ?? null,
+    periodLabel: formatRange(rangeHours),
+  });
+  return {
+    board,
+    baselineAt: snapshot?.timestamp ?? null,
+    // getSnapshotClosestTo falls back to the oldest snapshot when
+    // none is old enough, and that one starts after the range does.
+    historyShorterThanRange: !snapshot || snapshot.timestamp > target,
+  };
+}
+
+/** The board as the dashboard shows it, served stale through a wrapper outage. */
+async function readLeaderboard(
+  server: ConfiguredServer,
+  statKey: string,
+  rangeHours: number | null,
+): Promise<LeaderboardResponse> {
+  try {
+    // Stats live in the world folder, so this is the one analytics panel
+    // an outage can take out. Player stats move slowly enough that an
+    // hour-old board is still a useful board.
+    const { value, stale } = await readThrough(
+      server.id,
+      `leaderboard:${statKey}:${rangeHours ?? "all"}`,
+      () => loadBoard(server, statKey, rangeHours),
+    );
+    return {
+      stat: statKey,
+      title: value.board.title,
+      entries: value.board.entries,
+      stale,
+      // The catalogue ships with the board so the picker cannot offer a
+      // stat this build does not know how to extract.
+      available: Object.entries(LEADERBOARD_STATS).map(([key, def]) => ({
+        key,
+        label: def.label,
+      })),
+      rangeHours,
+      baselineAt: value.baselineAt,
+      historyShorterThanRange: value.historyShorterThanRange,
+      caps: CAPS,
+    };
+  } catch (err) {
+    // Stats come off the server's world folder through the wrapper, so
+    // this is the one analytics route that can fail on an outage.
+    log.warn("web", `Leaderboard ${statKey} on ${server.id}: ${errMsg(err)}`);
+    throw new BadGateway("Could not read player stats from the server.");
+  }
+}
+
 export function registerAnalyticsRoutes(app: FastifyInstance): void {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  registerActivity(api);
+  registerLeaderboard(api);
+  registerCommandUsage(api);
+}
 
+function registerActivity(api: Api): void {
   api.get(
     "/api/servers/:id/analytics",
     {
@@ -94,15 +175,7 @@ export function registerAnalyticsRoutes(app: FastifyInstance): void {
             // The resolved (clamped) range, so the client can label what it
             // actually got rather than what it asked for.
             rangeHours: hours,
-            // `sum / samples` is the mean concurrent players for that hour,
-            // which is the honest reading: `max` alone makes one person
-            // logging in at 03:00 look like a busy night.
-            hours: series.map((bucket) => ({
-              at: bucket.h,
-              avg: bucket.samples > 0 ? bucket.sum / bucket.samples : 0,
-              peak: bucket.max,
-              samples: bucket.samples,
-            })),
+            hours: activityHours(series),
             busiest: busiestHours(series),
           },
           caps: CAPS,
@@ -113,7 +186,9 @@ export function registerAnalyticsRoutes(app: FastifyInstance): void {
       }
     },
   );
+}
 
+function registerLeaderboard(api: Api): void {
   /**
    * A stat leaderboard, built by the same function `/leaderboard`
    * uses, so a board in the dashboard and a board in Discord cannot rank the
@@ -135,60 +210,12 @@ export function registerAnalyticsRoutes(app: FastifyInstance): void {
       const requested = intParam(req.query.hours);
       const rangeHours =
         requested === null ? null : Math.min(Math.max(requested, 1), CAPS.leaderboard);
-      try {
-        // Stats live in the world folder, so this is the one analytics panel
-        // an outage can take out. Player stats move slowly enough that an
-        // hour-old board is still a useful board.
-        const { value, stale } = await readThrough(
-          req.params.id,
-          `leaderboard:${statKey}:${rangeHours ?? "all"}`,
-          async () => {
-            if (rangeHours === null) {
-              const board = await buildLeaderboard(statKey, { limit: 25, server });
-              return { board, baselineAt: null, historyShorterThanRange: false };
-            }
-            const target = Date.now() - rangeHours * MS.hour;
-            const snapshot = await getSnapshotClosestTo(server.id, target);
-            const board = await buildLeaderboard(statKey, {
-              limit: 25,
-              server,
-              baseline: snapshot?.players ?? null,
-              periodLabel: formatRange(rangeHours),
-            });
-            return {
-              board,
-              baselineAt: snapshot?.timestamp ?? null,
-              // getSnapshotClosestTo falls back to the oldest snapshot when
-              // none is old enough, and that one starts after the range does.
-              historyShorterThanRange: !snapshot || snapshot.timestamp > target,
-            };
-          },
-        );
-        return {
-          stat: statKey,
-          title: value.board.title,
-          entries: value.board.entries,
-          stale,
-          // The catalogue ships with the board so the picker cannot offer a
-          // stat this build does not know how to extract.
-          available: Object.entries(LEADERBOARD_STATS).map(([key, def]) => ({
-            key,
-            label: def.label,
-          })),
-          rangeHours,
-          baselineAt: value.baselineAt,
-          historyShorterThanRange: value.historyShorterThanRange,
-          caps: CAPS,
-        };
-      } catch (err) {
-        // Stats come off the server's world folder through the wrapper, so
-        // this is the one analytics route that can fail on an outage.
-        log.warn("web", `Leaderboard ${statKey} on ${req.params.id}: ${errMsg(err)}`);
-        throw new BadGateway("Could not read player stats from the server.");
-      }
+      return readLeaderboard(server, statKey, rangeHours);
     },
   );
+}
 
+function registerCommandUsage(api: Api): void {
   api.get(
     "/api/analytics/commands",
     // Command usage is fleet-wide, not per server, so the scope is global;
@@ -220,3 +247,5 @@ export function registerAnalyticsRoutes(app: FastifyInstance): void {
     },
   );
 }
+
+export const routes: RouteModule = { scope: "host", register: registerAnalyticsRoutes };

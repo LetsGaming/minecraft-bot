@@ -22,15 +22,10 @@ import { DEFAULT_TPS_ALERT_THRESHOLD } from "@mcbot/schema/thresholds.js";
 import { isLanguage } from "@mcbot/schema/language.js";
 import { MS } from "@mcbot/schema/time.js";
 import { errMsg } from "./utils/error.js";
-import {
-  SECRET_FILE_MODE,
-  writeFileAtomicSync,
-} from "./utils/config/atomicWrite.js";
-import {
-  ConfigMigrationError,
-  runConfigMigrations,
-  type MigrationResult,
-} from "./configMigrations.js";
+import { apiKeyEnvVar, applyEnvOverrides } from "./configEnv.js";
+import { migrateConfigFile } from "./configFileMigration.js";
+
+export { apiKeyEnvVar };
 
 /** Values a loaded config falls back to when the file leaves a setting out. */
 export const CONFIG_DEFAULTS = {
@@ -107,113 +102,7 @@ function resolveServerConfig(
   return { ...raw, apiUrl: raw.apiUrl!, apiKey: raw.apiKey! };
 }
 
-/** ENV_VAR-safe form of a server id: "smp-1" -> "SMP_1". */
-function envSuffix(id: string): string {
-  return id.toUpperCase().replace(/[^A-Z0-9]/g, "_");
-}
-
-/** Name of the environment variable that overrides one server's apiKey. */
-export function apiKeyEnvVar(id: string): string {
-  return `API_KEY_${envSuffix(id)}`;
-}
-
-/**
- * Apply DISCORD_TOKEN / DISCORD_CLIENT_ID / RCON_PASSWORD[_<SERVER>] over the
- * on-disk config, enabling Docker/K8s secrets injection without touching
- * config files. Empty env vars are treated as unset (the platform passes an
- * empty string for an unset secret).
- *
- * Called BEFORE validation: a deployment may supply a required secret only
- * via the environment (the documented `.env` path), so an env-only token must
- * be in place before the required-field check runs, validating first would
- * reject the very value the override was about to fill in (BUG-01).
- */
-function applyEnvOverrides(raw: RawBotConfig): void {
-  if (process.env.DISCORD_TOKEN)     raw.token    = process.env.DISCORD_TOKEN;
-  if (process.env.DISCORD_CLIENT_ID) raw.clientId = process.env.DISCORD_CLIENT_ID;
-  if (raw.servers && typeof raw.servers === "object") {
-    for (const [id, srv] of Object.entries(raw.servers)) {
-      // API_KEY_<ID> beats API_KEY, matching the shape RCON_PASSWORD_<ID>
-      // had before 5.0.0, the bot no longer speaks RCON, so the wrapper's
-      // key is the only per-server secret it holds.
-      const specific = apiKeyEnvVar(id);
-      if (process.env[specific]) srv.apiKey = process.env[specific];
-      else if (process.env.API_KEY) srv.apiKey = process.env.API_KEY;
-    }
-  }
-}
-
-/**
- * `config.json.bak-v<from>-<UTC timestamp with milliseconds>`, next to the
- * config. A numeric suffix is appended when that exact name is already taken,
- * so two migrations in the same millisecond never collide.
- */
-function backupPath(fromVersion: number): string {
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.(\d+)Z$/, "$1Z");
-  const base = `${CONFIG_PATH}.bak-v${fromVersion}-${stamp}`;
-  if (!fs.existsSync(base)) return base;
-  for (let n = 1; ; n++) {
-    const candidate = `${base}-${n}`;
-    if (!fs.existsSync(candidate)) return candidate;
-  }
-}
-
-function logMigration(result: MigrationResult): void {
-  for (const step of result.applied) {
-    const detail = step.changes.length > 0 ? step.changes.join("; ") : "no field changes";
-    log.info(
-      "config",
-      `Migrated config v${step.from} -> v${step.to} (${step.describe}): ${detail}`,
-    );
-  }
-}
-
-/**
- * Bring the parsed file up to the current format. When something changed the
- * original bytes are copied to a backup first, then the migrated file
- * replaces config.json atomically. If either step fails (a read-only mount),
- * the in-memory migrated config is still used and the file is left alone.
- */
-function migrateConfigFile(
-  raw: RawBotConfig,
-  originalText: string,
-): { config: RawBotConfig; fileText: string } {
-  let result: MigrationResult;
-  try {
-    result = runConfigMigrations(raw);
-  } catch (err) {
-    if (err instanceof ConfigMigrationError) {
-      throw new Error(`Cannot start with ${CONFIG_PATH}: ${err.message}`);
-    }
-    throw err;
-  }
-  if (result.applied.length === 0) return { config: raw, fileText: originalText };
-
-  const backup = backupPath(result.fromVersion);
-  const migratedText = JSON.stringify(result.config, null, 2) + "\n";
-  let fileText = originalText;
-  try {
-    fs.writeFileSync(backup, originalText, {
-      mode: SECRET_FILE_MODE,
-      flag: "wx",
-    });
-    writeFileAtomicSync(CONFIG_PATH, migratedText);
-    fileText = migratedText;
-    log.info("config", `Original config saved as ${backup}`);
-  } catch (err) {
-    log.warn(
-      "config",
-      `Could not rewrite ${CONFIG_PATH} after migrating it (${errMsg(err)}); running with the migrated config in memory. ` +
-        "Make the file writable to persist it.",
-    );
-  }
-  logMigration(result);
-  return { config: result.config as unknown as RawBotConfig, fileText };
-}
-
-export function loadConfig(): BotConfig {
-  if (_config) return _config;
-
+function readConfigFile(): { raw: RawBotConfig; rawText: string } {
   // An actionable message beats a raw JSON parse stack trace
   let raw: RawBotConfig;
   let rawText: string;
@@ -230,18 +119,11 @@ export function loadConfig(): BotConfig {
       "Make sure the file exists and contains valid JSON.",
     );
   }
+  return { raw, rawText };
+}
 
-  const migrated = migrateConfigFile(raw, rawText);
-  raw = migrated.config;
-
-  // Env overrides run BEFORE validation so an env-only required secret (the
-  // documented Docker/K8s secrets path) satisfies the required-field check
-  // instead of being rejected before the override applies (BUG-01).
-  applyEnvOverrides(raw);
-
-  // Runtime validation, catches type mismatches that TypeScript cannot
-  validateRawConfig(raw, CONFIG_PATH);
-
+/** The frozen config with its servers resolved and its defaults filled in. */
+function buildConfig(raw: RawBotConfig): BotConfig {
   // ── Resolve servers ──
   // The pre-`servers` format, where the top-level object doubled as a single
   // server block, is gone with local mode in 5.0.0: it only ever carried
@@ -255,12 +137,7 @@ export function loadConfig(): BotConfig {
   // ── Guild configs ──
   const guilds: Record<string, GuildConfig> = raw.guilds ?? {};
 
-  _loadedRevision = {
-    hash: createHash("sha256").update(migrated.fileText).digest("hex"),
-    loadedAt: Date.now(),
-  };
-
-  _config = Object.freeze({
+  return Object.freeze({
     ...raw,
     servers,
     guilds,
@@ -271,6 +148,29 @@ export function loadConfig(): BotConfig {
     tpsPollIntervalMs: raw.tpsPollIntervalMs ?? CONFIG_DEFAULTS.tpsPollIntervalMs,
     leaderboardInterval: raw.leaderboardInterval ?? CONFIG_DEFAULTS.leaderboardInterval,
   });
+}
+
+export function loadConfig(): BotConfig {
+  if (_config) return _config;
+
+  const { raw: parsed, rawText } = readConfigFile();
+  const migrated = migrateConfigFile(CONFIG_PATH, parsed, rawText);
+  const raw = migrated.config;
+
+  // Env overrides run BEFORE validation so an env-only required secret (the
+  // documented Docker/K8s secrets path) satisfies the required-field check
+  // instead of being rejected before the override applies (BUG-01).
+  applyEnvOverrides(raw);
+
+  // Runtime validation, catches type mismatches that TypeScript cannot
+  validateRawConfig(raw, CONFIG_PATH);
+
+  _loadedRevision = {
+    hash: createHash("sha256").update(migrated.fileText).digest("hex"),
+    loadedAt: Date.now(),
+  };
+
+  _config = buildConfig(raw);
 
   return _config;
 }
@@ -324,51 +224,63 @@ export function watchConfig(
 ): void {
   if (_watcher || _rearmTimer) return; // idempotent: only one watcher per process
 
-  const debounceMs = options.debounceMs ?? WATCH_DEBOUNCE_MS;
-  const rearmMs = options.rearmMs ?? WATCH_REARM_MS;
-  const dir = path.dirname(CONFIG_PATH);
-  const base = path.basename(CONFIG_PATH);
-
-  const scheduleReload = (): void => {
-    // A single save raises several events; reload once per burst.
-    if (_reloadTimer) clearTimeout(_reloadTimer);
-    _reloadTimer = setTimeout(() => {
-      _reloadTimer = null;
-      try {
-        const fresh = reloadConfig();
-        onChange?.(fresh);
-      } catch (err) {
-        // Don't crash the bot on a malformed config save: the old config
-        // stays active until a valid file is written.
-        log.error("config", `Reload failed after file change: ${errMsg(err)}`);
-      }
-    }, debounceMs);
+  const settings: WatchSettings = {
+    dir: path.dirname(CONFIG_PATH),
+    base: path.basename(CONFIG_PATH),
+    debounceMs: options.debounceMs ?? WATCH_DEBOUNCE_MS,
+    rearmMs: options.rearmMs ?? WATCH_REARM_MS,
+    onChange,
   };
+  armWatcher(settings, false);
+}
 
-  const arm = (afterFailure: boolean): void => {
-    _rearmTimer = null;
+interface WatchSettings {
+  dir: string;
+  base: string;
+  debounceMs: number;
+  rearmMs: number;
+  onChange?: (newConfig: BotConfig) => void;
+}
+
+function scheduleReload({ debounceMs, onChange }: WatchSettings): void {
+  // A single save raises several events; reload once per burst.
+  if (_reloadTimer) clearTimeout(_reloadTimer);
+  _reloadTimer = setTimeout(() => {
+    _reloadTimer = null;
     try {
-      const watcher = fs.watch(dir, (_event, filename) => {
-        if (filename && String(filename) !== base) return;
-        scheduleReload();
-      });
-      watcher.on("error", (err) => {
-        log.warn("config", `Config watcher failed (${errMsg(err)}); re-arming.`);
-        watcher.close();
-        if (_watcher === watcher) _watcher = null;
-        _rearmTimer = setTimeout(() => arm(true), rearmMs);
-        _rearmTimer.unref();
-      });
-      _watcher = watcher;
-      // The file may have changed while no watcher was attached.
-      if (afterFailure) scheduleReload();
+      const fresh = reloadConfig();
+      onChange?.(fresh);
     } catch (err) {
-      log.warn("config", `Cannot watch ${dir} (${errMsg(err)}); retrying.`);
-      _rearmTimer = setTimeout(() => arm(true), rearmMs);
-      _rearmTimer.unref();
+      // Don't crash the bot on a malformed config save: the old config
+      // stays active until a valid file is written.
+      log.error("config", `Reload failed after file change: ${errMsg(err)}`);
     }
-  };
-  arm(false);
+  }, debounceMs);
+}
+
+function armWatcher(settings: WatchSettings, afterFailure: boolean): void {
+  const { dir, base, rearmMs } = settings;
+  _rearmTimer = null;
+  try {
+    const watcher = fs.watch(dir, (_event, filename) => {
+      if (filename && String(filename) !== base) return;
+      scheduleReload(settings);
+    });
+    watcher.on("error", (err) => {
+      log.warn("config", `Config watcher failed (${errMsg(err)}); re-arming.`);
+      watcher.close();
+      if (_watcher === watcher) _watcher = null;
+      _rearmTimer = setTimeout(() => armWatcher(settings, true), rearmMs);
+      _rearmTimer.unref();
+    });
+    _watcher = watcher;
+    // The file may have changed while no watcher was attached.
+    if (afterFailure) scheduleReload(settings);
+  } catch (err) {
+    log.warn("config", `Cannot watch ${dir} (${errMsg(err)}); retrying.`);
+    _rearmTimer = setTimeout(() => armWatcher(settings, true), rearmMs);
+    _rearmTimer.unref();
+  }
 }
 
 /** Test seam: stop watching and drop any pending reload. */

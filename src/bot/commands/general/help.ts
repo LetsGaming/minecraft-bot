@@ -1,10 +1,11 @@
 import {
   SlashCommandBuilder,
+  type EmbedBuilder,
   SlashCommandSubcommandBuilder,
   SlashCommandSubcommandGroupBuilder,
 } from "discord.js";
 import { createEmbed } from "../../utils/embeds/embedUtils.js";
-import type { BotClient } from "@mcbot/core/types/index.js";
+import type { BotClient, BotCommand } from "@mcbot/core/types/index.js";
 import { isRecord } from "@mcbot/core/utils/objects.js";
 import { resolveCommandPolicy } from "@mcbot/core/utils/commands/commandPolicy.js";
 import { commandsUsedBy } from "@mcbot/core/utils/commands/commandUsage.js";
@@ -89,6 +90,35 @@ function describeEntry(entry: HelpEntry, subcommand: boolean, guildId: string | 
     .join("\n");
 }
 
+function addCommandFields(
+  embed: EmbedBuilder,
+  command: BotCommand["data"],
+  used: ReadonlySet<string>,
+  guildId: string | undefined,
+): void {
+  const { name, description } = command;
+  const rawOptions: readonly unknown[] = "options" in command ? command.options : [];
+  const entries = helpEntries(name, description, rawOptions);
+  const hasSubcommands = entries[0]?.path !== name;
+
+  embed.addFields({
+    name: used.has(name) ? `/${name}` : `/${name} ✨`,
+    value: description,
+    inline: false,
+  });
+  const detail = entries
+    .map((entry) => describeEntry(entry, hasSubcommands, guildId))
+    .filter(Boolean)
+    .join("\n");
+  if (detail) {
+    embed.addFields({
+      name: t("help.options", {}, guildId),
+      value: clampField(detail),
+      inline: false,
+    });
+  }
+}
+
 export const execute = withErrorHandling(
   async (interaction) => {
     // Hide commands that are disabled for THIS guild: /help should match
@@ -117,27 +147,7 @@ export const execute = withErrorHandling(
       });
 
       for (const command of pageCommands) {
-        const { name, description } = command.data;
-        const rawOptions: readonly unknown[] = "options" in command.data ? command.data.options : [];
-        const entries = helpEntries(name, description, rawOptions);
-        const hasSubcommands = entries[0]?.path !== name;
-
-        embed.addFields({
-          name: used.has(name) ? `/${name}` : `/${name} ✨`,
-          value: description,
-          inline: false,
-        });
-        const detail = entries
-          .map((entry) => describeEntry(entry, hasSubcommands, guildId))
-          .filter(Boolean)
-          .join("\n");
-        if (detail) {
-          embed.addFields({
-            name: t("help.options", {}, guildId),
-            value: clampField(detail),
-            inline: false,
-          });
-        }
+        addCommandFields(embed, command.data, used, guildId);
       }
       return embed;
     });

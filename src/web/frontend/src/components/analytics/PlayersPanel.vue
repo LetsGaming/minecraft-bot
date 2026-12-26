@@ -44,30 +44,7 @@
     />
     <p v-else-if="!listLoaded" class="note" role="status">{{ t("players.loading") }}</p>
     <template v-else-if="list && list.players.length">
-      <ResponsiveTable
-        :columns="columns"
-        :rows="list.players"
-        :caption="t('players.caption', { server: serverId })"
-        :row-key="(p: PlayerRow) => p.name"
-        :busy="() => listLoading"
-      >
-        <template #cell-name="{ row }">
-          <button type="button" class="link-btn" @click="emit('open-player', row.name)">
-            <StatusChip v-if="row.online" state="online" variant="dot" :label="t('players.onlineNow')" />
-            {{ row.name }}
-          </button>
-        </template>
-        <template #cell-playtimeMs="{ row }">{{ formatSpan(row.playtimeMs) }}</template>
-        <template #cell-lastSeen="{ row }">
-          <span v-if="row.online" class="dim">{{ t("players.onlineNow") }}</span>
-          <span v-else-if="row.lastSeen" class="dim" :title="timestampTitle(row.lastSeen)">{{ relativeAge(row.lastSeen) }}</span>
-          <span v-else class="dim">{{ t("players.notRecorded") }}</span>
-        </template>
-        <template #cell-firstSeen="{ row }">
-          <span v-if="row.firstSeen" class="dim" :title="timestampTitle(row.firstSeen)">{{ relativeAge(row.firstSeen) }}</span>
-          <span v-else class="dim">{{ t("players.notRecorded") }}</span>
-        </template>
-      </ResponsiveTable>
+      <PlayersTable :players="list.players" :server="serverId" :loading="listLoading" @open-player="(name) => emit('open-player', name)" />
       <div class="more">
         <Button
           class="tap"
@@ -90,16 +67,12 @@ import { computed, useId, watch } from "vue";
 import Button from "primevue/button";
 import Select from "primevue/select";
 import SelectButton from "primevue/selectbutton";
-import type { PlayerRow, PlayerStatusFilter } from "@mcbot/schema";
-import { formatSpan } from "@mcbot/core/utils/duration.js";
-import StatusChip from "../ui/StatusChip.vue";
+import type { PlayerStatusFilter } from "@mcbot/schema";
 import InlineError from "../ui/InlineError.vue";
-import ResponsiveTable from "../ui/ResponsiveTable.vue";
-import type { ResponsiveColumn } from "../ui/types";
+import PlayersTable from "../players/PlayersTable.vue";
 import { usePlayers, QUIET_DAY_CHOICES } from "../../composables/usePlayers";
 import { coverageLabel, formatHours } from "../../composables/useAnalytics";
 import { failureCopy, signIn } from "../../utils/loadFailure";
-import { relativeAge, timestampTitle } from "../../utils/time";
 import { t } from "../../i18n";
 
 /**
@@ -121,14 +94,6 @@ const statusOptions = computed<Array<{ value: PlayerStatusFilter; label: string 
   { value: "all", label: t("analytics.playersActiveFilter") },
   { value: "quiet", label: t("players.status.quiet") },
   { value: "new", label: t("players.status.new") },
-]);
-
-const columns = computed<ResponsiveColumn[]>(() => [
-  { key: "name", label: t("players.col.player"), primary: true },
-  { key: "playtimeMs", label: t("players.col.playtime"), numeric: true },
-  { key: "sessions", label: t("players.col.sessions"), numeric: true },
-  { key: "lastSeen", label: t("players.col.lastSeen") },
-  { key: "firstSeen", label: t("players.col.firstSeen") },
 ]);
 
 const coverage = computed(() =>
@@ -191,19 +156,6 @@ watch(
 .section-note { margin-top: var(--space-3); }
 .dim { font-size: var(--text-sm); }
 .more { margin-top: var(--space-2); }
-.link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
-  cursor: pointer;
-  text-align: start;
-}
-.link-btn:hover { text-decoration: underline; }
 @media (pointer: coarse), (max-width: 760px) {
   .controls :deep(.p-togglebutton) { min-height: var(--touch-min); }
 }

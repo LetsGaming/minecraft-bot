@@ -108,6 +108,15 @@ const byName = (a: RosterEntry, b: RosterEntry): number =>
 const byPlaytimeDesc = (a: RosterEntry, b: RosterEntry): number =>
   (b.playtimeTicks ?? 0) - (a.playtimeTicks ?? 0);
 
+function byLastSeen(a: RosterEntry, b: RosterEntry): number {
+  if (a.online !== b.online) return a.online ? -1 : 1;
+  const aTracked = hasTrackedActivity(a);
+  const bTracked = hasTrackedActivity(b);
+  if (aTracked !== bTracked) return aTracked ? -1 : 1;
+  const diff = aTracked ? (b.lastSeen ?? 0) - (a.lastSeen ?? 0) : 0;
+  return diff || byPlaytimeDesc(a, b) || byName(a, b);
+}
+
 /**
  * "last-seen": online first, then most recent activity, then players with no
  * tracked activity by lifetime playtime. Returns a new array.
@@ -118,15 +127,5 @@ export function sortRoster(entries: RosterEntry[], sort: RosterSort): RosterEntr
   if (sort === "playtime") {
     return out.sort((a, b) => byPlaytimeDesc(a, b) || byName(a, b));
   }
-  return out.sort((a, b) => {
-    if (a.online !== b.online) return a.online ? -1 : 1;
-    const aTracked = hasTrackedActivity(a);
-    const bTracked = hasTrackedActivity(b);
-    if (aTracked !== bTracked) return aTracked ? -1 : 1;
-    if (aTracked && bTracked) {
-      const diff = (b.lastSeen ?? 0) - (a.lastSeen ?? 0);
-      if (diff !== 0) return diff;
-    }
-    return byPlaytimeDesc(a, b) || byName(a, b);
-  });
+  return out.sort(byLastSeen);
 }

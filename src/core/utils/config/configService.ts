@@ -76,54 +76,33 @@ export function withConfigWriteLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Validate and atomically write a new config.json.
- *
- * The file is always written with the current configVersion.
- *
- * @throws {Error} listing every validation error when the candidate is
- *                 invalid, nothing is written in that case.
- * @returns validation warnings (non-fatal issues worth surfacing in a UI).
+ * The config about to be replaced, for the no-op check and rollback history.
  */
-export async function writeConfig(
-  unstamped: RawBotConfig,
-  meta?: SnapshotMeta,
-): Promise<{ warnings: string[]; changed: boolean }> {
-  const candidate = stampConfigVersion(unstamped);
-  const result = validateCandidateConfig(candidate);
-  if (!result.valid) {
-    throw new Error(
-      `Refusing to write invalid config:\n${result.errors.join("\n")}`,
-    );
-  }
-
-  const configPath = getConfigPath();
-  const json = JSON.stringify(candidate, null, 2) + "\n";
-
-  // Read the config we're about to replace, for the no-op check + rollback
-  // history.
-  let previous: string | null = null;
+async function readPrevious(configPath: string): Promise<string | null> {
   try {
-    previous = await fsPromises.readFile(configPath, "utf-8");
+    return await fsPromises.readFile(configPath, "utf-8");
   } catch {
-    // no existing config yet, nothing to compare or snapshot
+    return null; // no existing config yet, nothing to compare or snapshot
   }
+}
 
-  // No-op guard: if the candidate is semantically identical to what's on disk,
-  // don't rewrite the file or snapshot history, so a "Save" with no actual
-  // edits doesn't create audit/rollback noise. Normalise both sides (parse +
-  // re-stringify) so incidental formatting differences don't count as a change.
-  if (previous !== null) {
-    let prevNorm: string | null = null;
-    try {
-      prevNorm = JSON.stringify(JSON.parse(previous));
-    } catch {
-      prevNorm = null; // unparseable on-disk config → treat as a real write
-    }
-    if (prevNorm !== null && prevNorm === JSON.stringify(candidate)) {
-      return { warnings: result.warnings, changed: false };
-    }
+/**
+ * Both sides are normalised (parse + re-stringify) so incidental formatting
+ * differences don't count as a change.
+ */
+function isSameConfig(previous: string, candidate: unknown): boolean {
+  try {
+    return JSON.stringify(JSON.parse(previous)) === JSON.stringify(candidate);
+  } catch {
+    return false; // unparseable on-disk config → treat as a real write
   }
+}
 
+async function replaceConfigFile(
+  configPath: string,
+  json: string,
+  previous: string | null,
+): Promise<void> {
   // Write-then-rename so a crash can never leave a truncated config.json.
   // This requires the config to live on a writable, process-owned path on a
   // single filesystem, in Docker the data/ volume (see MCBOT_CONFIG_PATH).
@@ -151,6 +130,42 @@ export async function writeConfig(
         `from the dashboard.`,
     );
   }
+}
+
+/**
+ * Validate and atomically write a new config.json.
+ *
+ * The file is always written with the current configVersion.
+ *
+ * @throws {Error} listing every validation error when the candidate is
+ *                 invalid, nothing is written in that case.
+ * @returns validation warnings (non-fatal issues worth surfacing in a UI).
+ */
+export async function writeConfig(
+  unstamped: RawBotConfig,
+  meta?: SnapshotMeta,
+): Promise<{ warnings: string[]; changed: boolean }> {
+  const candidate = stampConfigVersion(unstamped);
+  const result = validateCandidateConfig(candidate);
+  if (!result.valid) {
+    throw new Error(
+      `Refusing to write invalid config:\n${result.errors.join("\n")}`,
+    );
+  }
+
+  const configPath = getConfigPath();
+  const json = JSON.stringify(candidate, null, 2) + "\n";
+
+  const previous = await readPrevious(configPath);
+
+  // No-op guard: if the candidate is semantically identical to what's on disk,
+  // don't rewrite the file or snapshot history, so a "Save" with no actual
+  // edits doesn't create audit/rollback noise.
+  if (previous !== null && isSameConfig(previous, candidate)) {
+    return { warnings: result.warnings, changed: false };
+  }
+
+  await replaceConfigFile(configPath, json, previous);
 
   // Record the replaced config into rollback history (best-effort, never
   // fails the write). Skipped on the first write (no previous config).

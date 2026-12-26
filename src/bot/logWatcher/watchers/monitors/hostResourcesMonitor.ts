@@ -169,6 +169,16 @@ async function checkServer(
   }
 }
 
+/** Modification time of the newest backup, 0 without one, null when unreadable. */
+async function newestBackupMs(server: ServerInstance): Promise<number | null> {
+  try {
+    const summary = await readBackups(server.config);
+    return summary.dirs.reduce((newest, dir) => Math.max(newest, dir.latestMtime.getTime()), 0);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Backup staleness: alert once when the newest backup exceeds the age
  * threshold, all-clear (and re-arm) as soon as a fresh backup appears.
@@ -184,15 +194,8 @@ async function checkBackupAge(
   // as every other gate); false means the probe found no backups dir.
   if (server.capabilities && !server.capabilities.backups) return;
 
-  let newestMs = 0;
-  try {
-    const summary = await readBackups(server.config);
-    for (const dir of summary.dirs) {
-      newestMs = Math.max(newestMs, dir.latestMtime.getTime());
-    }
-  } catch {
-    return; // unreadable backups dir: the disk alert covers real trouble
-  }
+  const newestMs = await newestBackupMs(server);
+  if (newestMs === null) return; // unreadable backups dir: the disk alert covers real trouble
   if (newestMs === 0) return; // no backups at all: setup issue, not staleness
 
   const ageHours = (Date.now() - newestMs) / MS.hour;

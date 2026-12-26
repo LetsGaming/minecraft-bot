@@ -94,7 +94,7 @@ Commands do not reach the registry directly — they go through
   install and update, backup download (header wait only, the body is streamed
   without a limit), restore, delete, config writes, prune and upgrade calls.
 - A management script waits as long as the wrapper does. `access/manifest.ts`
-  keeps the `scriptTimeoutsMs` table from `/manifest`; `wrapperContract.ts`
+  keeps the `scriptTimeoutsMs` table from `/manifest`; `scriptTimeouts.ts`
   clamps each value to 5 s to 15 min and falls back to a built-in table
   (`FALLBACK_SCRIPT_TIMEOUTS_MS`) for a wrapper that does not advertise one. A
   script that outlives the wait throws `ScriptStillRunningError`, which callers
@@ -145,7 +145,7 @@ a script action — see `restoreBackupFile` above.
 
 Capabilities answer "does this instance have the artifact". They cannot answer
 "is this wrapper new enough to serve that route", which is what the manifest is
-for: `EXPECTED_WRAPPER_FEATURES` in `wrapperContract.ts` lists every feature
+for: `EXPECTED_WRAPPER_FEATURES` in `wrapperFeatures.ts` lists every feature
 this bot knows about with what is lost without it, and the startup report prints
 the gaps. The dashboard reads the same manifest to decide whether to show its
 Backups tab.

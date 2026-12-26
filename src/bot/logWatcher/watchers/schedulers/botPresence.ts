@@ -1,4 +1,5 @@
-import { ActivityType, type Client } from "discord.js";
+import { ActivityType, type Client, type ClientUser } from "discord.js";
+import type { BotConfig } from "@mcbot/core/types/index.js";
 import { tryLoadConfig } from "@mcbot/core/utils/config/configAccess.js";
 import { log } from "@mcbot/core/utils/logger.js";
 import { errMsg } from "@mcbot/core/utils/error.js";
@@ -17,6 +18,68 @@ export interface PresenceSample {
 }
 
 let presenceWasSet = false;
+
+type PresenceSettings = NonNullable<BotConfig["presence"]>;
+
+interface PresenceSummary extends PlayerCounts {
+  serverLabel: string;
+  isDown: boolean;
+}
+
+/** The numbers for one configured server, or for the whole fleet. */
+function summarize(
+  serverId: string | undefined,
+  samples: Map<string, PresenceSample>,
+): PresenceSummary | null {
+  if (serverId) {
+    const entry = samples.get(serverId);
+    if (!entry) return null; // unknown server: config validation already warned
+    return {
+      online: entry.counts.online,
+      max: entry.counts.max,
+      serverLabel: serverId,
+      isDown: entry.online === false,
+    };
+  }
+  let online = 0;
+  let max = 0;
+  for (const e of samples.values()) {
+    online += e.counts.online;
+    max += e.counts.max;
+  }
+  const serverLabel =
+    samples.size === 1
+      ? ([...samples.keys()][0] ?? t("presence.serverFallback"))
+      : t("presence.manyServers", { count: samples.size });
+  // Aggregate mode is only "down" when EVERY instance is down:
+  // "0 online" with one server up is truthful, "0 online" with the
+  // whole fleet unreachable is not.
+  const isDown =
+    samples.size > 0 && [...samples.values()].every((e) => e.online === false);
+  return { online, max, serverLabel, isDown };
+}
+
+// Down state: say so instead of pretending 0 players are online.
+function presenceText(cfg: PresenceSettings, summary: PresenceSummary): string {
+  const format = summary.isDown
+    ? (cfg.downFormat ?? t("presence.downFormat"))
+    : (cfg.format ?? t("presence.format"));
+  return format
+    .replaceAll("{online}", String(summary.online))
+    .replaceAll("{max}", String(summary.max))
+    .replaceAll("{server}", summary.serverLabel);
+}
+
+/** Toggled off at runtime: clear the stale activity once. */
+function clearPresence(user: ClientUser): void {
+  if (!presenceWasSet) return;
+  try {
+    user.setPresence({ activities: [] });
+  } catch {
+    /* best-effort */
+  }
+  presenceWasSet = false;
+}
 
 /**
  * Bot presence with player count: "Playing 7 online @ SMP" in the member
@@ -39,60 +102,19 @@ export function updateBotPresence(
   if (!client.user) return;
 
   if (!cfg?.enabled) {
-    // Toggled off at runtime: clear the stale activity once.
-    if (presenceWasSet) {
-      try {
-        client.user.setPresence({ activities: [] });
-      } catch {
-        /* best-effort */
-      }
-      presenceWasSet = false;
-    }
+    clearPresence(client.user);
     return;
   }
 
-  let online = 0;
-  let max = 0;
-  let serverLabel: string;
-  let isDown = false;
-
-  if (cfg.server) {
-    const entry = samples.get(cfg.server);
-    if (!entry) return; // unknown server: config validation already warned
-    online = entry.counts.online;
-    max = entry.counts.max;
-    serverLabel = cfg.server;
-    isDown = entry.online === false;
-  } else {
-    for (const e of samples.values()) {
-      online += e.counts.online;
-      max += e.counts.max;
-    }
-    serverLabel =
-      samples.size === 1
-        ? ([...samples.keys()][0] ?? t("presence.serverFallback"))
-        : t("presence.manyServers", { count: samples.size });
-    // Aggregate mode is only "down" when EVERY instance is down:
-    // "0 online" with one server up is truthful, "0 online" with the
-    // whole fleet unreachable is not.
-    isDown =
-      samples.size > 0 && [...samples.values()].every((e) => e.online === false);
-  }
-
-  // Down state: say so instead of pretending 0 players are online, and
-  // switch to idle so the member list reflects it at a glance.
-  const format = isDown
-    ? (cfg.downFormat ?? t("presence.downFormat"))
-    : (cfg.format ?? t("presence.format"));
-  const name = format
-    .replaceAll("{online}", String(online))
-    .replaceAll("{max}", String(max))
-    .replaceAll("{server}", serverLabel);
+  const summary = summarize(cfg.server, samples);
+  if (!summary) return;
+  const name = presenceText(cfg, summary);
 
   try {
     client.user.setPresence({
       activities: [{ name, type: ActivityType.Playing }],
-      status: isDown ? "idle" : "online",
+      // Idle while down, so the member list reflects it at a glance.
+      status: summary.isDown ? "idle" : "online",
     });
     presenceWasSet = true;
   } catch (err) {

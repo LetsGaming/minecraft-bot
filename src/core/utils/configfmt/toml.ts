@@ -27,196 +27,177 @@ import {
   numberLiteral,
   scalarLiteral,
   scanLines,
-  scanOutsideQuotes,
 } from "./lines.js";
+import {
+  ENTRY_RE,
+  bracketDelta,
+  headerBody,
+  multilineDelimiter,
+  splitKeyPath,
+  splitTrailingComment,
+} from "./tomlSyntax.js";
+import { escapeBasicString, parseArray, parseScalar, type Scalar } from "./tomlValues.js";
 
-const KEY_PART = String.raw`(?:"[^"]*"|'[^']*'|[A-Za-z0-9_\-]+)`;
-/** `key = value` with a bare, quoted or dotted key, capturing where the value starts. */
-const ENTRY_RE = new RegExp(
-  String.raw`^(\s*)(${KEY_PART}(?:\s*\.\s*${KEY_PART})*)(\s*=\s*)(.*)$`,
-);
+export { splitKeyPath };
 
-function unquotePart(raw: string): string {
-  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
-    return unescapeBasic(raw.slice(1, -1)) ?? raw.slice(1, -1);
-  }
-  if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2) {
-    return raw.slice(1, -1);
-  }
-  return raw;
+/** Where the line scanner stands. */
+interface TomlScan {
+  nodes: ConfigNode[];
+  section: string[];
+  inArrayTable: boolean;
+  arrayHead: string[] | null;
+  arrayLabel: string;
+  arrayCounts: Map<string, number>;
+  comments: CommentBlock;
+  /** Delimiter of the multi-line string being skipped. */
+  skipUntil: string | null;
+  /** Unclosed brackets of a multi-line array or inline table. */
+  openBrackets: number;
 }
 
-/** Split `a."b.c".d` into its parts, honouring quotes. */
-export function splitKeyPath(raw: string): string[] {
-  const parts: string[] = [];
-  let start = 0;
-  scanOutsideQuotes(raw, (ch, i) => {
-    if (ch === ".") {
-      parts.push(raw.slice(start, i));
-      start = i + 1;
-    }
-  });
-  parts.push(raw.slice(start));
-  return parts.map((p) => unquotePart(p.trim()));
-}
-
-/**
- * The text between the brackets of a table header, or null when the line is
- * not a well-formed header. Quote-aware, so `["a]b".c]` is read correctly.
- */
-function headerBody(trimmed: string, open: number): string | null {
-  const close = "]".repeat(open);
-  let body: string | null = null;
-  scanOutsideQuotes(
-    trimmed,
-    (_ch, i) => {
-      if (!trimmed.startsWith(close, i)) return false;
-      const rest = trimmed.slice(i + open).trim();
-      body = rest === "" || rest.startsWith("#") ? trimmed.slice(open, i) : null;
-      return true;
-    },
-    open,
-  );
-  return body;
-}
-
-/** Strip a trailing `# comment` that sits outside any quoted string. */
-function splitTrailingComment(valueText: string): string {
-  const at = scanOutsideQuotes(valueText, (ch) => ch === "#");
-  return at === -1 ? valueText : valueText.slice(0, at);
-}
-
-const SIMPLE_ESCAPES: Record<string, string> = {
-  b: "\b",
-  t: "\t",
-  n: "\n",
-  f: "\f",
-  r: "\r",
-  '"': '"',
-  "\\": "\\",
-};
-
-/** Decode a basic string body, or null when it holds an invalid escape. */
-function unescapeBasic(inner: string): string | null {
-  let out = "";
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i]!;
-    if (ch !== "\\") {
-      out += ch;
-      continue;
-    }
-    const next = inner[++i];
-    if (next === undefined) return null;
-    const simple = SIMPLE_ESCAPES[next];
-    if (simple !== undefined) {
-      out += simple;
-    } else if (next === "u" || next === "U") {
-      const len = next === "u" ? 4 : 8;
-      const hex = inner.slice(i + 1, i + 1 + len);
-      if (hex.length !== len || !/^[0-9a-fA-F]+$/.test(hex)) return null;
-      const code = parseInt(hex, 16);
-      if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return null;
-      out += String.fromCodePoint(code);
-      i += len;
-    } else {
-      return null;
-    }
-  }
-  return out;
-}
-
-interface Scalar {
-  value: unknown;
-  kind: ConfigValueKind;
-  float?: boolean;
-}
-
-function parseScalar(text: string): Scalar {
-  const t = text.trim();
-  if (t === "true" || t === "false") return { value: t === "true", kind: "boolean" };
-  if (/^-?\d+$/.test(t)) return { value: Number(t), kind: "number" };
-  if (/^-?(\d+\.\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) {
-    return { value: Number(t), kind: "number", float: true };
-  }
-  if (t.length >= 2 && t.startsWith('"') && t.endsWith('"') && !t.startsWith('"""')) {
-    const decoded = unescapeBasic(t.slice(1, -1));
-    return decoded === null ? { value: t, kind: "unknown" } : { value: decoded, kind: "string" };
-  }
-  if (t.length >= 2 && t.startsWith("'") && t.endsWith("'") && !t.startsWith("'''")) {
-    return { value: t.slice(1, -1), kind: "string" };
-  }
-  return { value: t, kind: "unknown" };
-}
-
-/** Single-line arrays only. Returns null when it spans lines or nests. */
-function parseArray(
-  text: string,
-): { value: unknown[]; kind: ConfigValueKind; float: boolean } | null {
-  const t = text.trim();
-  if (!t.startsWith("[")) return null;
-  if (!t.endsWith("]")) return null;
-  if (t.includes("[", 1) || t.includes("{")) return null;
-
-  const body = t.slice(1, -1).trim();
-  if (body === "") return { value: [], kind: "stringList", float: false };
-
-  const parts: string[] = [];
-  let start = 0;
-  scanOutsideQuotes(body, (ch, i) => {
-    if (ch === ",") {
-      parts.push(body.slice(start, i));
-      start = i + 1;
-    }
-  });
-  parts.push(body.slice(start));
-  // A trailing comma leaves one empty part.
-  if (parts.length > 1 && parts[parts.length - 1]!.trim() === "") parts.pop();
-
-  const items = parts.map((p) => parseScalar(p));
-  if (items.some((i) => i.kind === "unknown")) return null;
-  const allNumbers = items.every((i) => i.kind === "number");
+function newScan(): TomlScan {
   return {
-    value: items.map((i) => i.value),
-    kind: allNumbers ? "numberList" : "stringList",
-    float: items.some((i) => i.float),
+    nodes: [],
+    section: [],
+    inArrayTable: false,
+    arrayHead: null,
+    arrayLabel: "",
+    arrayCounts: new Map<string, number>(),
+    comments: new CommentBlock(),
+    skipUntil: null,
+    openBrackets: 0,
   };
 }
 
-function escapeBasicString(s: string): string {
-  let out = "";
-  for (const ch of s) {
-    const code = ch.codePointAt(0)!;
-    if (ch === "\\") out += "\\\\";
-    else if (ch === '"') out += '\\"';
-    else if (ch === "\n") out += "\\n";
-    else if (ch === "\r") out += "\\r";
-    else if (ch === "\t") out += "\\t";
-    else if (ch === "\b") out += "\\b";
-    else if (ch === "\f") out += "\\f";
-    else if (code < 0x20 || code === 0x7f) {
-      out += `\\u${code.toString(16).padStart(4, "0")}`;
-    } else out += ch;
+/** True for a line that belongs to a multi-line value. */
+function consumeContinuation(scan: TomlScan, line: string): boolean {
+  if (scan.openBrackets > 0) {
+    scan.openBrackets += bracketDelta(splitTrailingComment(line));
+    return true;
   }
-  return out;
+  if (scan.skipUntil) {
+    if (line.includes(scan.skipUntil)) scan.skipUntil = null;
+    return true;
+  }
+  return false;
 }
 
-/** Net count of opening minus closing brackets outside quoted strings. */
-function bracketDelta(text: string): number {
-  let depth = 0;
-  scanOutsideQuotes(text, (ch) => {
-    if (ch === "[" || ch === "{") depth++;
-    else if (ch === "]" || ch === "}") depth--;
+function readLine(scan: TomlScan, line: string, lineStart: number): void {
+  if (consumeContinuation(scan, line)) return;
+  const trimmed = line.trim();
+
+  if (trimmed === "") {
+    // A blank line ends a comment block: comments belong to the key they
+    // sit directly above, not to whatever came earlier in the file.
+    scan.comments.reset();
+  } else if (trimmed.startsWith("#")) {
+    scan.comments.addLine(trimmed);
+  } else if (trimmed.startsWith("[[")) {
+    readArrayTableHeader(scan, trimmed);
+  } else if (trimmed.startsWith("[")) {
+    readTableHeader(scan, trimmed);
+  } else {
+    readEntry(scan, line, lineStart);
+  }
+}
+
+function readArrayTableHeader(scan: TomlScan, trimmed: string): void {
+  const body = headerBody(trimmed, 2);
+  scan.comments.reset();
+  if (body === null) return;
+  const head = splitKeyPath(body);
+  const id = JSON.stringify(head);
+  const n = (scan.arrayCounts.get(id) ?? 0) + 1;
+  scan.arrayCounts.set(id, n);
+  scan.arrayHead = head;
+  scan.arrayLabel = `${head[head.length - 1]}[${n}]`;
+  scan.section = [...head.slice(0, -1), scan.arrayLabel];
+  scan.inArrayTable = true;
+}
+
+function readTableHeader(scan: TomlScan, trimmed: string): void {
+  const body = headerBody(trimmed, 1);
+  scan.comments.reset();
+  if (body === null) return;
+  const head = splitKeyPath(body);
+  const { arrayHead } = scan;
+  if (
+    arrayHead &&
+    head.length >= arrayHead.length &&
+    arrayHead.every((seg, i) => seg === head[i])
+  ) {
+    scan.section = [
+      ...arrayHead.slice(0, -1),
+      scan.arrayLabel,
+      ...head.slice(arrayHead.length),
+    ];
+    scan.inArrayTable = true;
+  } else {
+    scan.section = head;
+    scan.inArrayTable = false;
+    scan.arrayHead = null;
+  }
+}
+
+function readEntry(scan: TomlScan, line: string, lineStart: number): void {
+  const entry = ENTRY_RE.exec(line);
+  if (!entry) {
+    scan.comments.reset();
+    return;
+  }
+
+  const [, indent = "", rawKey = "", separator = ""] = entry;
+  const valueStart = lineStart + indent.length + rawKey.length + separator.length;
+  const rawValue = entry[4] ?? "";
+  const valueText = splitTrailingComment(rawValue);
+  const trailingTrimmed = valueText.replace(/\s+$/, "");
+
+  const delim = multilineDelimiter(rawValue);
+  if (delim) {
+    scan.skipUntil = delim;
+    scan.comments.reset();
+    return;
+  }
+
+  if (trailingTrimmed.startsWith("[") || trailingTrimmed.startsWith("{")) {
+    scan.openBrackets = Math.max(0, bracketDelta(trailingTrimmed));
+  }
+
+  addNode(scan, rawKey, trailingTrimmed, valueStart);
+}
+
+function isWholeValue(
+  arr: ReturnType<typeof parseArray>,
+  parsed: Scalar,
+  float: boolean,
+): boolean {
+  return arr ? arr.kind === "numberList" && !arr.float : parsed.kind === "number" && !float;
+}
+
+function addNode(
+  scan: TomlScan,
+  rawKey: string,
+  valueText: string,
+  valueStart: number,
+): void {
+  const keyPath = splitKeyPath(rawKey);
+  const arr = parseArray(valueText);
+  const parsed: Scalar = arr ?? parseScalar(valueText);
+  const looksArray = valueText.startsWith("[");
+  const float = arr ? arr.float : parsed.float === true;
+  const whole = isWholeValue(arr, parsed, float);
+
+  scan.nodes.push({
+    path: [...scan.section, ...keyPath],
+    key: keyPath[keyPath.length - 1] ?? "",
+    kind: parsed.kind,
+    value: parsed.value,
+    comments: scan.comments.take(),
+    valueSpan: [valueStart, valueStart + valueText.length],
+    ...(float ? { hint: "float" } : {}),
+    ...(whole ? { integer: true } : {}),
+    ...(scan.inArrayTable || (looksArray && !arr) ? { readOnly: true } : {}),
   });
-  return depth;
-}
-
-/** The delimiter of a multi-line string that opens on this line and does not close on it. */
-function multilineDelimiter(valueText: string): string | null {
-  const t = valueText.trim();
-  for (const delim of ['"""', "'''"]) {
-    if (t.startsWith(delim) && !t.slice(3).includes(delim)) return delim;
-  }
-  return null;
 }
 
 export const tomlFormat: ConfigFormat = {
@@ -224,119 +205,9 @@ export const tomlFormat: ConfigFormat = {
   extensions: [".toml"],
 
   parse(text: string): ParsedConfig {
-    const nodes: ConfigNode[] = [];
-    let section: string[] = [];
-    let inArrayTable = false;
-    let arrayHead: string[] | null = null;
-    let arrayLabel = "";
-    const arrayCounts = new Map<string, number>();
-    const comments = new CommentBlock();
-    let skipUntil: string | null = null;
-    let openBrackets = 0;
-
-    for (const { line, start: lineStart } of scanLines(text)) {
-      if (openBrackets > 0) {
-        openBrackets += bracketDelta(splitTrailingComment(line));
-        continue;
-      }
-      if (skipUntil) {
-        if (line.includes(skipUntil)) skipUntil = null;
-        continue;
-      }
-      const trimmed = line.trim();
-
-      if (trimmed === "") {
-        // A blank line ends a comment block: comments belong to the key they
-        // sit directly above, not to whatever came earlier in the file.
-        comments.reset();
-        continue;
-      }
-      if (trimmed.startsWith("#")) {
-        comments.addLine(trimmed);
-        continue;
-      }
-      if (trimmed.startsWith("[[")) {
-        const body = headerBody(trimmed, 2);
-        comments.reset();
-        if (body === null) continue;
-        const head = splitKeyPath(body);
-        const id = JSON.stringify(head);
-        const n = (arrayCounts.get(id) ?? 0) + 1;
-        arrayCounts.set(id, n);
-        arrayHead = head;
-        arrayLabel = `${head[head.length - 1]}[${n}]`;
-        section = [...head.slice(0, -1), arrayLabel];
-        inArrayTable = true;
-        continue;
-      }
-      if (trimmed.startsWith("[")) {
-        const body = headerBody(trimmed, 1);
-        comments.reset();
-        if (body === null) continue;
-        const head = splitKeyPath(body);
-        if (
-          arrayHead &&
-          head.length >= arrayHead.length &&
-          arrayHead.every((seg, i) => seg === head[i])
-        ) {
-          section = [
-            ...arrayHead.slice(0, -1),
-            arrayLabel,
-            ...head.slice(arrayHead.length),
-          ];
-          inArrayTable = true;
-        } else {
-          section = head;
-          inArrayTable = false;
-          arrayHead = null;
-        }
-        continue;
-      }
-
-      const entry = ENTRY_RE.exec(line);
-      if (!entry) {
-        comments.reset();
-        continue;
-      }
-
-      const [, indent = "", rawKey = "", separator = ""] = entry;
-      const valueStart = lineStart + indent.length + rawKey.length + separator.length;
-      const rawValue = entry[4] ?? "";
-      const valueText = splitTrailingComment(rawValue);
-      const trailingTrimmed = valueText.replace(/\s+$/, "");
-
-      const delim = multilineDelimiter(rawValue);
-      if (delim) {
-        skipUntil = delim;
-        comments.reset();
-        continue;
-      }
-
-      if (trailingTrimmed.startsWith("[") || trailingTrimmed.startsWith("{")) {
-        openBrackets = Math.max(0, bracketDelta(trailingTrimmed));
-      }
-
-      const keyPath = splitKeyPath(rawKey);
-      const arr = parseArray(trailingTrimmed);
-      const parsed: Scalar = arr ?? parseScalar(trailingTrimmed);
-      const looksArray = trailingTrimmed.startsWith("[");
-      const float = arr ? arr.float : parsed.float === true;
-      const whole = arr ? arr.kind === "numberList" && !arr.float : parsed.kind === "number" && !float;
-
-      nodes.push({
-        path: [...section, ...keyPath],
-        key: keyPath[keyPath.length - 1] ?? "",
-        kind: parsed.kind,
-        value: parsed.value,
-        comments: comments.take(),
-        valueSpan: [valueStart, valueStart + trailingTrimmed.length],
-        ...(float ? { hint: "float" } : {}),
-        ...(whole ? { integer: true } : {}),
-        ...(inArrayTable || (looksArray && !arr) ? { readOnly: true } : {}),
-      });
-    }
-
-    return { nodes: markDuplicates(nodes) };
+    const scan = newScan();
+    for (const { line, start } of scanLines(text)) readLine(scan, line, start);
+    return { nodes: markDuplicates(scan.nodes) };
   },
 
   literal(value: unknown, kind: ConfigValueKind, node?: ConfigNode): string {
