@@ -17,6 +17,10 @@ npx vitest run tests/commands/daily.test.ts
 npx vitest run -t "streak"
 ```
 
+In a new `git worktree`, run `npm ci` there first. Without it, vitest cannot start: the
+dashboard's packages live in `src/web/node_modules`, which a parent directory lookup does
+not reach.
+
 ## Layout and conventions
 
 - All tests live in `tests/`, named `<area>.test.ts`, and cover every workspace from one suite. They are excluded from the production build.
