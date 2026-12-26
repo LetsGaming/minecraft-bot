@@ -35,7 +35,7 @@ anything new should go. The subdirectories are grouped by purpose, the same way
 | Directory | Holds | Rule of thumb |
 |---|---|---|
 | `minecraft/` | statUtils, snapshotUtils, streakLeaderboard, playerUtils, whitelist, mojang, modUtils, slimeChunk, chunkbaseUrl | Reads or interprets the Minecraft world and its players |
-| `server/` | server, serverAccess (barrel) and `access/`, capabilities, circuitBreaker, hostResources, runtimeHeartbeat, wrapperContract | The server instance, its host, and how we reach them |
+| `server/` | server, serverAccess (barrel) and `access/`, capabilities, circuitBreaker, hostResources, runtimeHeartbeat, wrapperContract, wrapperFeatures | The server instance, its host, and how we reach them |
 | `stores/` | adminAudit, linkStore, dailyStore, pollStore, sessionStore, noteStore, watchStore, waypointStore, challengeStore, uptimeTracker, playerCountHistory, whitelistAudit, and more | Owns a table or a `kv_store` key. One owner per key, no exceptions |
 | `config/` | configService, configDiff, configHistory, configAccess, configApplyStatus | Reading, writing, diffing, and rolling back config |
 | `commands/` | commandManifest, commandPolicy, commandUsage, commandsView | What commands exist and whether they're enabled |
@@ -52,6 +52,25 @@ subdirectory would just mean every subdirectory imports that one.
 than one group depends on it. If a new file is only used by one group, it goes
 in that group. If it does not fit any group, that is a sign it does two things —
 split it before it becomes the next `utils.ts`.
+
+## One subject, several files
+
+A subject that would pass the size limit is several files with a common prefix or
+suffix. Start at the file named after the subject: it holds the entry points and
+re-exports what callers use.
+
+| Looking for | Start at | The rest |
+|---|---|---|
+| Config validation | `configValidation.ts` | `config*Checks.ts`, `configFindings.ts`, `apiUrlValidation.ts` |
+| Loading config | `config.ts` | `configEnv.ts`, `configFileMigration.ts` |
+| Importing legacy JSON | `db/importLegacy.ts` | `db/importLegacy*.ts`, `db/legacyImportSteps.ts` |
+| Database migrations | `db/migrations.ts` (runner) | `db/migrationList.ts` (the SQL) |
+| Config file formats | `utils/configfmt/index.ts` | one file per format, `edits.ts`, `schema.ts` |
+| A daily claim | `utils/minecraft/dailyClaim.ts` | `claim*.ts`, `reward*.ts` next to it |
+| Player statistics | `utils/minecraft/statUtils.ts` | `statFiles.ts`, `statFlatten.ts`, `leaderboardStats.ts` |
+| Modrinth | `utils/modrinth.ts` | `utils/modrinth*.ts` |
+| Reward pool types and parsing | `schema/dailyRewards.ts` | `schema/reward*.ts` |
+| Config types | `schema/config.ts` | `schema/config*.ts` |
 
 ## The pieces
 
