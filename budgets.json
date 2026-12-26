@@ -1,31 +1,14 @@
 {
   "files": {
-    "src/web/frontend/src/App.vue": 411,
     "src/web/frontend/src/components/mods/InstalledModsPanel.vue": 586,
     "src/web/frontend/src/components/mods/ModCompatCheck.vue": 573,
     "src/web/frontend/src/components/PruneMap.vue": 492,
-    "src/web/frontend/src/components/rewards/PoolTable.vue": 445,
-    "src/web/frontend/src/components/schema/SchemaField.vue": 751,
-    "src/web/frontend/src/components/SetupWizard.vue": 532,
-    "src/web/frontend/src/components/ui/AppShell.vue": 579,
-    "src/web/frontend/src/views/AnalyticsView.vue": 591,
     "src/web/frontend/src/views/BackupsView.vue": 703,
-    "src/web/frontend/src/views/CommandsView.vue": 684,
-    "src/web/frontend/src/views/ConfigView.vue": 592,
-    "src/web/frontend/src/views/ConsoleView.vue": 426,
     "src/web/frontend/src/views/ModConfigView.vue": 708,
-    "src/web/frontend/src/views/PlayersView.vue": 634,
     "src/web/frontend/src/views/PruneView.vue": 1122,
-    "src/web/frontend/src/views/RewardsView.vue": 515,
-    "src/web/frontend/src/views/StatusView.vue": 493,
     "src/web/frontend/src/views/UpgradeView.vue": 403
   },
   "functions": {
-    "src/web/frontend/src/App.vue": {
-      "count": 1,
-      "maxLines": 17,
-      "maxComplexity": 11
-    },
     "src/web/frontend/src/components/mods/InstalledModsPanel.vue": {
       "count": 1,
       "maxLines": 11,
@@ -34,11 +17,6 @@
     "src/web/frontend/src/components/PruneMap.vue": {
       "count": 1,
       "maxLines": 26,
-      "maxComplexity": 12
-    },
-    "src/web/frontend/src/components/SetupWizard.vue": {
-      "count": 1,
-      "maxLines": 17,
       "maxComplexity": 12
     },
     "src/web/frontend/src/components/ui/SidePanel.vue": {
@@ -50,11 +28,6 @@
       "count": 1,
       "maxLines": 34,
       "maxComplexity": 18
-    },
-    "src/web/frontend/src/views/RewardsView.vue": {
-      "count": 2,
-      "maxLines": 17,
-      "maxComplexity": 13
     }
   },
   "clones": 0
