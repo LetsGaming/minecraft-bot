@@ -6,28 +6,30 @@ project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [8.7.0] — 2026-12-26
+
 ### Added
 
-- **`/daily-admin restore` puts a lost streak back.** It reads the player's claim history, finds the streak that was lost (46 days, then a claim 76 hours later that started at 1) and restores it, counting the claim that broke it as a day (47). The longest streak, the bonus cycle position and the claim history follow. `streak:<n>` sets an exact number, and a streak that had run out with no claim since keeps its value and makes the next `/daily` ready. Admin only, tenant checked like `reset`, written to the admin audit log with before and after values (`streakRestore.ts`, `dailyAdmin.ts`).
+- **`/daily-admin restore` puts a lost streak back.** It reads the player's claim history, finds the streak that was lost (46 days, then a claim 76 hours later that started at 1) and restores it, counting the claim that broke it as a day (47).
 - **`/daily-admin show` shows reminders and lost streaks.** Per server: reminders on or off, when the last DM was sent, closed DMs, and a hint when the last claim broke a streak that `restore` can bring back (`dailyAdmin.ts`).
 - **Turning on `/daily-reminder` sends a test DM.** A player with closed DMs learns it at once and not from a lost streak (`reminder.ts`).
 
 ### Changed
 
-- **Start time, memory and response time are checked on every change.** CI runs the bot and the dashboard inside a 512 MB container with a slow processor, as a stand-in for a Raspberry Pi Zero 2 W, and fails above the limits in `perf-budgets.json`. Measured there: about 200 MB idle and 250 MB peak for both together. No run on a real Pi yet (`scripts/measure-resources.mjs`, `docs/dev/baseline.md`).
-- **The reminder goes out at the exact 24-hour mark.** It used to wait for the next 5-minute check, so it was up to 5 minutes late. One timer is armed for the next cooldown that ends and re-armed on every change to the claim store; the 5-minute check stays as the backstop and runs 10 seconds after a start (`dailyReminderScheduler.ts`, `dailyStore.ts`: `onClaimedStoreChange`).
+- **Start time, memory and response time are checked on every change.** CI runs the bot and the dashboard inside a 512 MB container with a slow processor, as a stand-in for a Raspberry Pi Zero 2 W, and fails above the limits in `perf-budgets.json`.
+- **The reminder goes out at the exact 24-hour mark.** It used to wait for the next 5-minute check, so it was up to 5 minutes late.
 - **The dashboard Players list reads the session history once per request, not twice.** The total number of matching players now comes from the same query as the page (`sessionStore.ts`: `listPlayerSummaries`).
 
 ### Fixed
 
-- **An offline `/daily` after a lost streak no longer says "your streak is safe".** The queued reply (and the reply when part of the reward could not be handed over) carried no lost-streak information, so a player whose 46-day streak had just reset saw "Serie 1 Tag" next to "Deine Serie bleibt erhalten". It now says "Streak lost (was 46 days)" and drops the promise (`dailyClaim.ts`, `dailyEmbeds.ts`, `daily.ts`).
-- **A failed reminder DM is no longer lost without a trace.** The job marked the cycle as reminded before sending and logged a failure at a level production never writes, so a closed-DM failure left nothing behind. It now marks after the send. A DM that fails for a passing reason is logged as a warning and retried for up to 6 hours. A DM Discord refuses for good (closed DMs) is logged, marked on the record and not retried that cycle (`dailyReminderScheduler.ts`, `dmDelivery.ts`).
+- **An offline `/daily` after a lost streak no longer says "your streak is safe".** The queued reply (and the reply when part of the reward could not be handed over) carried no lost-streak information, so a player whose 46-day streak had just reset saw "Serie 1 Tag" next to "Deine Serie bleibt erhalten".
+- **A failed reminder DM is no longer lost without a trace.** The job marked the cycle as reminded before sending and logged a failure at a level production never writes, so a closed-DM failure left nothing behind.
 - **Players are told when reminders cannot reach them.** When reminders are on and the last DM was refused, the `/daily` claim, queued and cooldown replies and `/streak` say so and how to open DMs (`reminderNotice.ts`).
 - **`/daily-admin show` no longer breaks on a record without a claim history** (`streakRestore.ts`).
-- **Held config edits follow the secret-file rule.** An edit to `server.properties` or a `plugins/` file that was queued while the server was unreachable was listed with its values to anyone with `config:read` on that server, and anyone with `config:write` could send, re-base or drop it. A held edit to such a file is now visible only to bot administrators and to the person who queued it (and to them only behind a wrapper that redacts secrets). A flush leaves the others queued (`routes/modConfigQueue.ts`, `routes/modConfigAccess.ts`, `queueFlush.ts`).
-- **The dashboard no longer accepts a login state value as a session.** The state of a started Discord login is signed with the same key as the session cookie and is visible in the redirect URL. Sent as the session cookie, it passed the "signed in" check for a few minutes, without a user and without access to any server or guild. A cookie now counts as a session only when it names a user (`auth/session.ts`).
-- **A name, chat message or ban reason cut at its length limit no longer ends in half an emoji.** The bridge caps a Discord name at 32 and a message at 160 characters, `/kick` and `/ban` cap the reason at 160. A cut in the middle of an emoji left a broken character at the end of the line sent to Minecraft (`sanitize.ts`).
-- **A removed command no longer keeps running after an in-place update.** On installs that rebuild in the same directory (`start.mjs`, pm2), the compiler kept the output of a deleted or renamed source file, and the bot loads commands from the compiled directory. The same applied to dashboard API routes and background watchers. Every build now deletes compiled files whose source is gone first. Docker images were not affected, they build from scratch (`scripts/clean-stale-dist.mjs`).
+- **Held config edits follow the secret-file rule.** An edit to `server.properties` or a `plugins/` file that was queued while the server was unreachable was listed with its values to anyone with `config:read` on that server, and anyone with `config:write` could send, re-base or drop it.
+- **The dashboard no longer accepts a login state value as a session.** The state of a started Discord login is signed with the same key as the session cookie and is visible in the redirect URL.
+- **A name, chat message or ban reason cut at its length limit no longer ends in half an emoji.** The bridge caps a Discord name at 32 and a message at 160 characters, `/kick` and `/ban` cap the reason at 160.
+- **A removed command no longer keeps running after an in-place update.** On installs that rebuild in the same directory (`start.mjs`, pm2), the compiler kept the output of a deleted or renamed source file, and the bot loads commands from the compiled directory.
 
 ## [8.6.2] — 2026-11-21
 
